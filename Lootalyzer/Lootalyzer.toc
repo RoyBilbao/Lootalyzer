@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: Lootalyzer
+## Notes: Records farming sessions (kills, loot, gold, gathering, XP) and evaluates them
+## Version: 0.1.0
+## SavedVariables: LootalyzerDB
+
+Core.lua
+Tracker.lua
