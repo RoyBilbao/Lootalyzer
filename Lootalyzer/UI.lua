@@ -1,0 +1,650 @@
+-- The Lootalyzer window: a list of all sessions and the detail page of one session (with ◀ ▶ to
+-- the previous/next session), opened by the minimap button or /lz show. The window shows the state
+-- at the moment it was opened or a page was changed; it does not follow a running session live.
+-- Item values are vendor prices (see Summary.lua); items the client is still loading are filled
+-- in when GET_ITEM_INFO_RECEIVED arrives.
+
+local _, LZ = ...
+
+local WIDTH, HEIGHT = 850, 590
+local PAD = 18
+local CONTENT_WIDTH = WIDTH - 2 * PAD
+local CANVAS_WIDTH = CONTENT_WIDTH - 28 -- room for the scroll bar
+local ROW_HEIGHT = 18
+local ICON = "Interface\\Icons\\INV_Misc_Bag_10"
+
+local GOLD = { 1, 0.82, 0 }
+local GREY = { 0.6, 0.6, 0.6 }
+local GREEN = { 0.36, 0.77, 0.48 }
+
+local KIND_NAMES = {
+  mob = "Loot", skin = "Skinning", mine = "Mining", herb = "Herbalism", fish = "Fishing",
+  pickpocket = "Pick Pocket", open = "Opening", object = "Object", item = "Item", other = "Other",
+}
+
+local frame          -- main window (created on first use)
+local view = "list"  -- "list" or "detail"
+local detailIndex    -- session shown on the detail page
+local expanded = {}  -- mob/node keys whose drops are shown
+
+-- Helpers -------------------------------------------------------------------------
+
+local function qualityColor(quality)
+  local color = ITEM_QUALITY_COLORS and quality and ITEM_QUALITY_COLORS[quality]
+  if not color then return "|cffffffff" end
+  local function byte(v) return math.floor(v * 255 + 0.5) end
+  return ("|cff%02x%02x%02x"):format(byte(color.r), byte(color.g), byte(color.b))
+end
+
+local function itemText(itemId)
+  local info = LZ.itemInfo(itemId)
+  local icon = info.icon and ("|T%s:14:14:0:0|t "):format(info.icon) or ""
+  if not info.known then return icon .. ("|cff999999Item %d|r"):format(itemId) end
+  return icon .. qualityColor(info.quality) .. info.name .. "|r"
+end
+
+local function kindName(kind) return KIND_NAMES[kind] or kind end
+
+local function mobName(row)
+  return ("%s (%s)"):format(row.name or ("NPC " .. row.npcId), LZ.formatLevel(row.level))
+end
+
+-- objects have no name in the log yet: shown by id
+local function sourceName(row)
+  if row.sourceId == 0 then return kindName(row.kind) end
+  local what = (row.kind == "item") and "Item" or "Object"
+  return ("%s: %s %d"):format(kindName(row.kind), what, row.sourceId)
+end
+
+local function count(n) return n > 0 and LZ.formatNumber(n) or "|cff7f7f7f-|r" end
+
+local function money(copper) return (copper and copper ~= 0) and LZ.formatMoney(copper) or "|cff7f7f7f-|r" end
+
+local function sessionDate(session)
+  return session.started and date("%Y-%m-%d %H:%M", session.started) or "?"
+end
+
+local function levelProgress(level, xp, xpMax)
+  if not level then return "?" end
+  if not xp or not xpMax or xpMax <= 0 then return tostring(level) end
+  return ("%d (%.1f%%)"):format(level, xp / xpMax * 100)
+end
+
+local function hideTooltip() GameTooltip:Hide() end
+
+-- Canvas: rows of text cells in a scroll frame --------------------------------------
+--
+-- columns = { { x, width, align }, ... }; a row gets one text per column.
+
+local Canvas = {}
+Canvas.__index = Canvas
+
+local function newCanvas(parent)
+  local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
+  local child = CreateFrame("Frame", nil, scroll)
+  child:SetSize(CANVAS_WIDTH, 1)
+  scroll:SetScrollChild(child)
+  return setmetatable({ scroll = scroll, child = child, rows = {}, used = 0, y = 0 }, Canvas)
+end
+
+function Canvas:reset()
+  for i = 1, self.used do self.rows[i]:Hide() end
+  self.used, self.y = 0, 0
+end
+
+function Canvas:space(height) self.y = self.y + height end
+
+local function newRow(parent)
+  local row = CreateFrame("Button", nil, parent)
+  row.cells = {}
+  local highlight = row:CreateTexture(nil, "HIGHLIGHT")
+  highlight:SetAllPoints()
+  highlight:SetColorTexture(1, 1, 1, 0.08)
+  local stripe = row:CreateTexture(nil, "BACKGROUND")
+  stripe:SetAllPoints()
+  stripe:SetColorTexture(1, 1, 1, 0.03)
+  row.stripe = stripe
+  row:SetScript("OnClick", function(self) if self.onClick then self.onClick() end end)
+  row:SetScript("OnEnter", function(self) if self.onEnter then self.onEnter(self) end end)
+  row:SetScript("OnLeave", hideTooltip)
+  return row
+end
+
+-- opts: font, color (all cells), height, stripe, onClick, onEnter
+function Canvas:add(columns, texts, opts)
+  opts = opts or {}
+  self.used = self.used + 1
+  local row = self.rows[self.used]
+  if not row then
+    row = newRow(self.child)
+    self.rows[self.used] = row
+  end
+  local height = opts.height or ROW_HEIGHT
+  row:ClearAllPoints()
+  row:SetPoint("TOPLEFT", self.child, "TOPLEFT", 0, -self.y)
+  row:SetSize(CANVAS_WIDTH, height)
+  for i, column in ipairs(columns) do
+    local cell = row.cells[i]
+    if not cell then
+      cell = row:CreateFontString(nil, "OVERLAY")
+      cell:SetWordWrap(false)
+      row.cells[i] = cell
+    end
+    cell:SetFontObject(opts.font or "GameFontHighlightSmall")
+    cell:ClearAllPoints()
+    cell:SetPoint("LEFT", row, "LEFT", column[1], 0)
+    cell:SetWidth(column[2])
+    cell:SetJustifyH(column[3] or "LEFT")
+    local color = opts.color or { 1, 1, 1 }
+    cell:SetTextColor(color[1], color[2], color[3])
+    cell:SetText(texts[i] or "")
+    cell:Show()
+  end
+  for i = #columns + 1, #row.cells do row.cells[i]:Hide() end
+  row.onClick, row.onEnter = opts.onClick, opts.onEnter
+  row:EnableMouse(opts.onClick ~= nil or opts.onEnter ~= nil)
+  if opts.stripe then row.stripe:Show() else row.stripe:Hide() end
+  row:Show()
+  self.y = self.y + height
+  return row
+end
+
+function Canvas:heading(text)
+  self:space(6)
+  self:add({ { 4, CANVAS_WIDTH - 8 } }, { text }, { font = "GameFontNormal", color = GOLD, height = 22 })
+end
+
+function Canvas:note(text)
+  self:add({ { 4, CANVAS_WIDTH - 8 } }, { text }, { color = GREY })
+end
+
+function Canvas:finish()
+  self.child:SetHeight(math.max(self.y, 1))
+end
+
+-- List of sessions ------------------------------------------------------------------
+
+local LIST_COLUMNS = {
+  { 4, 30, "RIGHT" }, { 44, 120 }, { 170, 100 }, { 276, 150 }, { 432, 60, "RIGHT" }, { 498, 100, "RIGHT" },
+  { 604, 90, "RIGHT" }, { 700, 80, "RIGHT" },
+}
+local LIST_TITLES = { "#", "Started", "Character", "Zone", "Active", "Total value", "Per hour", "XP/h" }
+
+local function makeHeader(parent, columns, titles)
+  local header = CreateFrame("Frame", nil, parent)
+  header:SetSize(CANVAS_WIDTH, ROW_HEIGHT)
+  for i, column in ipairs(columns) do
+    local text = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    text:SetPoint("LEFT", header, "LEFT", column[1], 0)
+    text:SetWidth(column[2])
+    text:SetJustifyH(column[3] or "LEFT")
+    text:SetText(titles[i])
+  end
+  return header
+end
+
+local showDetail
+
+local function renderList()
+  local canvas = frame.listCanvas
+  canvas:reset()
+  local sessions = LZ.db.sessions
+  if #sessions == 0 then
+    canvas:space(8)
+    canvas:note("No sessions recorded yet. /lz start begins one.")
+    canvas:finish()
+    return
+  end
+
+  -- the running session first, then the newest
+  local order = {}
+  for i = #sessions, 1, -1 do
+    if not sessions[i].stopped then table.insert(order, 1, i) else order[#order + 1] = i end
+  end
+  for n, index in ipairs(order) do
+    local session = sessions[index]
+    local summary = LZ.summarize(session)
+    local t = summary.totals
+    local zone = summary.zones[1] or "?"
+    if #summary.zones > 1 then zone = zone .. (" +%d"):format(#summary.zones - 1) end
+    local started = sessionDate(session)
+    if summary.running then started = started .. " |cff5cc47a(running)|r" end
+    canvas:add(LIST_COLUMNS, {
+      tostring(index), started, session.character or "?", zone, LZ.formatDuration(summary.seconds),
+      money(t.total), money(t.totalPerHour), t.xpPerHour and LZ.formatNumber(t.xpPerHour) or "-",
+    }, {
+      stripe = n % 2 == 0,
+      onClick = function() showDetail(index) end,
+    })
+  end
+  canvas:finish()
+end
+
+-- Detail page of one session ------------------------------------------------------
+
+local MOB_COLUMNS = {
+  { 4, 250 }, { 260, 50, "RIGHT" }, { 316, 44, "RIGHT" }, { 366, 50, "RIGHT" }, { 422, 56, "RIGHT" },
+  { 484, 56, "RIGHT" }, { 546, 100, "RIGHT" }, { 652, 120, "RIGHT" },
+}
+local DROP_COLUMNS = { { 28, 296 }, { 330, 80 }, { 416, 50, "RIGHT" }, { 472, 60, "RIGHT" }, { 652, 120, "RIGHT" } }
+local NODE_COLUMNS = {
+  { 4, 250 }, { 260, 50, "RIGHT" }, { 316, 60, "RIGHT" }, { 382, 50, "RIGHT" }, { 546, 100, "RIGHT" },
+  { 652, 120, "RIGHT" },
+}
+local ITEM_COLUMNS = { { 4, 300 }, { 310, 60, "RIGHT" }, { 376, 100, "RIGHT" }, { 482, 120, "RIGHT" }, { 616, 160 } }
+
+local function itemTooltip(itemId, unitValue)
+  return function(row)
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:SetHyperlink("item:" .. itemId)
+    if unitValue then
+      GameTooltip:AddLine("Lootalyzer: vendor price " .. LZ.formatMoney(unitValue) .. " each", 1, 1, 1)
+    else
+      GameTooltip:AddLine("Lootalyzer: no vendor price (counted as 0)", 0.6, 0.6, 0.6)
+    end
+    GameTooltip:Show()
+  end
+end
+
+-- first line as title; nil lines are left out
+local function textTooltip(...)
+  local lines = {}
+  for i = 1, select("#", ...) do
+    local line = select(i, ...)
+    if line then lines[#lines + 1] = line end
+  end
+  return function(row)
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    for i, line in ipairs(lines) do
+      if i == 1 then GameTooltip:AddLine(line, 1, 0.82, 0) else GameTooltip:AddLine(line, 1, 1, 1) end
+    end
+    GameTooltip:Show()
+  end
+end
+
+local renderDetail
+
+local function toggle(key)
+  expanded[key] = not expanded[key] or nil
+  local offset = frame.detailCanvas.scroll:GetVerticalScroll()
+  renderDetail()
+  frame.detailCanvas.scroll:SetVerticalScroll(offset)
+end
+
+local function addDrops(canvas, drops)
+  for _, drop in ipairs(drops) do
+    local unitValue = LZ.itemValue(drop.itemId)
+    canvas:add(DROP_COLUMNS, {
+      itemText(drop.itemId), kindName(drop.kind), LZ.formatNumber(drop.count), ("%.0f%%"):format(drop.rate * 100),
+      money(drop.value),
+    }, { onEnter = itemTooltip(drop.itemId, unitValue) })
+  end
+end
+
+local function setTile(tile, value, sub)
+  tile.value:SetText(value)
+  tile.sub:SetText(sub or "")
+end
+
+renderDetail = function()
+  local sessions = LZ.db.sessions
+  local session = detailIndex and sessions[detailIndex]
+  if not session then
+    view = "list"
+    LZ.refreshWindow()
+    return
+  end
+  local summary = LZ.summarize(session)
+  local t = summary.totals
+
+  -- title, navigation
+  local title = ("#%d  %s  %s"):format(detailIndex, sessionDate(session), session.character or "?")
+  if summary.running then title = title .. "  |cff5cc47a(running)|r" end
+  frame.detailTitle:SetText(title)
+  local zones = #summary.zones > 0 and table.concat(summary.zones, ", ") or "unknown zone"
+  local levelNow = summary.running and levelProgress(UnitLevel("player"), UnitXP("player"), UnitXPMax("player"))
+    or levelProgress(session.levelStop, session.xpStop, session.xpMaxStop)
+  frame.detailSub:SetText(("%s  ·  %s active  ·  level %s -> %s"):format(zones, LZ.formatDuration(summary.seconds),
+    levelProgress(session.level, session.xp, session.xpMax), levelNow))
+  if detailIndex > 1 then frame.prevButton:Enable() else frame.prevButton:Disable() end
+  if detailIndex < #sessions then frame.nextButton:Enable() else frame.nextButton:Disable() end
+
+  -- tiles
+  local tiles = frame.tiles
+  setTile(tiles[1], money(t.total), "gold + items + quests")
+  setTile(tiles[2], money(t.totalPerHour), "total per hour")
+  setTile(tiles[3], money(t.copper), t.questCopper > 0 and ("+ %s quests"):format(LZ.formatMoney(t.questCopper))
+    or "looted")
+  setTile(tiles[4], money(t.itemValue), ("%s items (vendor)"):format(LZ.formatNumber(t.items)))
+  setTile(tiles[5], LZ.formatNumber(t.xp), t.xpPerHour and (LZ.formatNumber(t.xpPerHour) .. " per hour") or "")
+  setTile(tiles[6], LZ.formatNumber(t.kills), ("%d own killing blows"):format(t.ownKills))
+
+  local canvas = frame.detailCanvas
+  canvas:reset()
+
+  -- mobs
+  canvas:heading(("Mobs (%d)"):format(#summary.mobs))
+  if #summary.mobs > 0 then
+    canvas:add(MOB_COLUMNS, { "Mob (level)", "Kills", "Own", "Looted", "Skinned", "XP/kill", "Gold", "Items" },
+      { font = "GameFontNormalSmall", color = GOLD })
+  end
+  for n, row in ipairs(summary.mobs) do
+    local open = expanded[row.key]
+    local hasDrops = #row.drops > 0
+    local marker = hasDrops and (open and "|cffffd100-|r " or "|cffffd100+|r ") or "   "
+    canvas:add(MOB_COLUMNS, {
+      marker .. mobName(row), count(row.kills), count(row.ownKills), count(row.lootWindows), count(row.skins),
+      row.xpPerKill and LZ.formatNumber(row.xpPerKill) or "|cff7f7f7f-|r", money(row.copper), money(row.itemValue),
+    }, {
+      stripe = n % 2 == 0,
+      onClick = hasDrops and function() toggle(row.key) end or nil,
+      onEnter = textTooltip(row.name or "Unknown mob",
+        ("NPC ID %d, level %s"):format(row.npcId, LZ.formatLevel(row.level)),
+        row.skinsForeign > 0 and ("%d skinned from other players' kills"):format(row.skinsForeign) or nil,
+        hasDrops and "Click to show the drops" or nil),
+    })
+    if open then addDrops(canvas, row.drops) end
+  end
+
+  -- gathering and other sources
+  if #summary.nodes > 0 then
+    canvas:heading(("Gathering and other sources (%d)"):format(#summary.nodes))
+    canvas:add(NODE_COLUMNS, { "Source", "Nodes", "Looted", "Items", "Gold", "Value" },
+      { font = "GameFontNormalSmall", color = GOLD })
+    for n, row in ipairs(summary.nodes) do
+      local open = expanded[row.key]
+      local hasDrops = #row.drops > 0
+      local marker = hasDrops and (open and "|cffffd100-|r " or "|cffffd100+|r ") or "   "
+      canvas:add(NODE_COLUMNS, {
+        marker .. sourceName(row), count(row.nodes), count(row.gathers), count(row.items), money(row.copper),
+        money(row.itemValue),
+      }, {
+        stripe = n % 2 == 0,
+        onClick = hasDrops and function() toggle(row.key) end or nil,
+        onEnter = textTooltip(sourceName(row), "Nodes: different sources; Looted: all loot windows",
+          hasDrops and "Click to show the items" or nil),
+      })
+      if open then addDrops(canvas, row.drops) end
+    end
+  end
+
+  -- items
+  canvas:heading(("Items (%d)"):format(#summary.items))
+  if #summary.items > 0 then
+    canvas:add(ITEM_COLUMNS, { "Item", "Count", "Each", "Value", "From" }, { font = "GameFontNormalSmall", color = GOLD })
+  end
+  for n, row in ipairs(summary.items) do
+    local from = {}
+    for i, kind in ipairs(row.kinds) do from[i] = kindName(kind) end
+    canvas:add(ITEM_COLUMNS, {
+      itemText(row.itemId), LZ.formatNumber(row.count), money(row.unitValue), money(row.value), table.concat(from, ", "),
+    }, { stripe = n % 2 == 0, onEnter = itemTooltip(row.itemId, row.unitValue) })
+  end
+
+  -- notes
+  canvas:space(8)
+  if t.pendingItems > 0 then canvas:note(("%d items are still loading; their value follows."):format(t.pendingItems)) end
+  if t.unpricedItems > 0 then
+    canvas:note(("%d items have no vendor price and count as 0."):format(t.unpricedItems))
+  end
+  if t.quests > 0 then canvas:note(("%d quests turned in."):format(t.quests)) end
+  local reports = {}
+  for _, by in ipairs({ "self", "pet", "group", "died", "seen", "xp", "loot" }) do
+    if summary.killsBy[by] then reports[#reports + 1] = ("%s %d"):format(by, summary.killsBy[by]) end
+  end
+  if #reports > 0 then canvas:note("Kills by best report: " .. table.concat(reports, ", ")) end
+  canvas:finish()
+end
+
+-- Window --------------------------------------------------------------------------
+
+local function savePosition()
+  local point, _, relativePoint, x, y = frame:GetPoint()
+  LZ.db.window = { point = point, relativePoint = relativePoint, x = x, y = y }
+end
+
+local function arrowButton(parent, direction)
+  local button = CreateFrame("Button", nil, parent)
+  button:SetSize(26, 26)
+  local name = direction == "prev" and "PrevPage" or "NextPage"
+  button:SetNormalTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. name .. "-Up")
+  button:SetPushedTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. name .. "-Down")
+  button:SetDisabledTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. name .. "-Disabled")
+  button:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+  return button
+end
+
+local function makeTile(parent, index, label)
+  local width = (CONTENT_WIDTH - 5 * 8) / 6
+  local tile = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+  tile:SetSize(width, 56)
+  tile:SetPoint("TOPLEFT", parent, "TOPLEFT", (index - 1) * (width + 8), -58)
+  if tile.SetBackdrop then
+    tile:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    tile:SetBackdropColor(0, 0, 0, 0.35)
+    tile:SetBackdropBorderColor(0.5, 0.4, 0.2, 0.6)
+  end
+  local title = tile:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  title:SetPoint("TOPLEFT", 8, -6)
+  title:SetText(label)
+  tile.value = tile:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  tile.value:SetPoint("TOPLEFT", 8, -22)
+  tile.value:SetWidth(width - 12)
+  tile.value:SetJustifyH("LEFT")
+  tile.sub = tile:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  tile.sub:SetPoint("TOPLEFT", 8, -40)
+  tile.sub:SetWidth(width - 12)
+  tile.sub:SetJustifyH("LEFT")
+  return tile
+end
+
+local itemEvents -- frame listening for item data while the window is open
+local refreshPending
+
+local function createWindow()
+  frame = CreateFrame("Frame", "LootalyzerFrame", UIParent, "BackdropTemplate")
+  frame:SetSize(WIDTH, HEIGHT)
+  local saved = LZ.db.window
+  if saved and saved.point then
+    frame:SetPoint(saved.point, UIParent, saved.relativePoint or saved.point, saved.x or 0, saved.y or 0)
+  else
+    frame:SetPoint("CENTER", 0, 10)
+  end
+  frame:SetFrameStrata("HIGH")
+  frame:SetToplevel(true)
+  frame:SetClampedToScreen(true)
+  frame:SetMovable(true)
+  frame:EnableMouse(true)
+  frame:RegisterForDrag("LeftButton")
+  frame:SetScript("OnDragStart", frame.StartMoving)
+  frame:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    savePosition()
+  end)
+  if frame.SetBackdrop then
+    frame:SetBackdrop({
+      bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+      edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+      tile = true, tileSize = 32, edgeSize = 32,
+      insets = { left = 11, right = 12, top = 12, bottom = 11 },
+    })
+  end
+  frame:Hide()
+  tinsert(UISpecialFrames, "LootalyzerFrame") -- ESC closes the window
+
+  local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  title:SetPoint("TOP", 0, -18)
+  title:SetText("Lootalyzer")
+
+  local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", -6, -6)
+
+  local content = CreateFrame("Frame", nil, frame)
+  content:SetPoint("TOPLEFT", PAD, -46)
+  content:SetPoint("BOTTOMRIGHT", -PAD, PAD)
+
+  -- list page
+  local list = CreateFrame("Frame", nil, content)
+  list:SetAllPoints()
+  local header = makeHeader(list, LIST_COLUMNS, LIST_TITLES)
+  header:SetPoint("TOPLEFT", 0, 0)
+  frame.listCanvas = newCanvas(list)
+  frame.listCanvas.scroll:SetPoint("TOPLEFT", 0, -ROW_HEIGHT - 4)
+  frame.listCanvas.scroll:SetPoint("BOTTOMRIGHT", -28, 0)
+  frame.listPage = list
+
+  -- detail page
+  local detail = CreateFrame("Frame", nil, content)
+  detail:SetAllPoints()
+  local back = CreateFrame("Button", nil, detail, "UIPanelButtonTemplate")
+  back:SetSize(96, 24)
+  back:SetPoint("TOPLEFT", 0, 0)
+  back:SetText("Sessions")
+  back:SetScript("OnClick", function() LZ.showList() end)
+  frame.backButton = back
+
+  frame.nextButton = arrowButton(detail, "next")
+  frame.nextButton:SetPoint("TOPRIGHT", 0, 0)
+  frame.nextButton:SetScript("OnClick", function() showDetail(detailIndex + 1) end)
+  frame.prevButton = arrowButton(detail, "prev")
+  frame.prevButton:SetPoint("RIGHT", frame.nextButton, "LEFT", -4, 0)
+  frame.prevButton:SetScript("OnClick", function() showDetail(detailIndex - 1) end)
+
+  frame.detailTitle = detail:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  frame.detailTitle:SetPoint("TOPLEFT", back, "TOPRIGHT", 12, -5)
+  frame.detailSub = detail:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  frame.detailSub:SetPoint("TOPLEFT", 0, -34)
+
+  frame.tiles = {}
+  for i, label in ipairs({ "Total", "Per hour", "Gold", "Items", "XP", "Kills" }) do
+    frame.tiles[i] = makeTile(detail, i, label)
+  end
+
+  frame.detailCanvas = newCanvas(detail)
+  frame.detailCanvas.scroll:SetPoint("TOPLEFT", 0, -122)
+  frame.detailCanvas.scroll:SetPoint("BOTTOMRIGHT", -28, 0)
+  frame.detailPage = detail
+
+  -- items the client loads later: show them once they arrive (a short pause collects several)
+  itemEvents = CreateFrame("Frame")
+  itemEvents:SetScript("OnEvent", function()
+    if refreshPending then return end
+    refreshPending = true
+    C_Timer.After(0.3, function()
+      refreshPending = false
+      if frame:IsShown() then LZ.refreshWindow() end
+    end)
+  end)
+  frame:SetScript("OnShow", function() itemEvents:RegisterEvent("GET_ITEM_INFO_RECEIVED") end)
+  frame:SetScript("OnHide", function()
+    itemEvents:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
+    hideTooltip()
+  end)
+end
+
+-- Draws the current page again (with the data of this moment).
+function LZ.refreshWindow()
+  if not frame then return end
+  if view == "detail" then
+    frame.listPage:Hide()
+    frame.detailPage:Show()
+    renderDetail()
+  else
+    frame.detailPage:Hide()
+    frame.listPage:Show()
+    renderList()
+  end
+end
+
+function LZ.showList()
+  view = "list"
+  LZ.refreshWindow()
+end
+
+showDetail = function(index)
+  if not LZ.db.sessions[index] then return end
+  if index ~= detailIndex then expanded = {} end
+  view, detailIndex = "detail", index
+  LZ.refreshWindow()
+  frame.detailCanvas.scroll:SetVerticalScroll(0)
+end
+LZ.showDetail = showDetail
+
+function LZ.openWindow()
+  if not frame then createWindow() end
+  frame:Show()
+  LZ.refreshWindow()
+end
+
+function LZ.toggleWindow()
+  if frame and frame:IsShown() then
+    frame:Hide()
+  else
+    LZ.openWindow()
+  end
+end
+
+-- Minimap button --------------------------------------------------------------------
+--
+-- Left click opens/closes the window; dragging moves the button around the minimap
+-- (angle saved in LootalyzerDB.minimapAngle).
+
+local function placeMinimapButton(button)
+  local angle = math.rad(LZ.db.minimapAngle or 200)
+  local radius = math.max(Minimap:GetWidth() or 140, Minimap:GetHeight() or 140) / 2 + 8
+  button:ClearAllPoints()
+  button:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+end
+
+local function createMinimapButton()
+  if not Minimap or LZ.minimapButton then return end
+  local button = CreateFrame("Button", "LootalyzerMinimapButton", Minimap)
+  button:SetSize(31, 31)
+  button:SetFrameStrata("MEDIUM")
+  button:SetFrameLevel((Minimap:GetFrameLevel() or 0) + 8)
+  button:RegisterForClicks("LeftButtonUp")
+  button:RegisterForDrag("LeftButton")
+  button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+  local background = button:CreateTexture(nil, "BACKGROUND")
+  background:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+  background:SetSize(20, 20)
+  background:SetPoint("CENTER")
+  local icon = button:CreateTexture(nil, "ARTWORK")
+  icon:SetTexture(ICON)
+  icon:SetSize(20, 20)
+  icon:SetPoint("CENTER")
+  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  local border = button:CreateTexture(nil, "OVERLAY")
+  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+  border:SetSize(54, 54)
+  border:SetPoint("TOPLEFT")
+
+  button:SetScript("OnClick", function() LZ.toggleWindow() end)
+  button:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("Lootalyzer", 1, 0.82, 0)
+    GameTooltip:AddLine("Click: show sessions", 1, 1, 1)
+    GameTooltip:AddLine("Drag: move this button", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+  end)
+  button:SetScript("OnLeave", hideTooltip)
+  button:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+      local mx, my = Minimap:GetCenter()
+      if not mx then return end
+      local x, y = GetCursorPosition()
+      local scale = Minimap:GetEffectiveScale()
+      LZ.db.minimapAngle = math.deg(math.atan2(y / scale - my, x / scale - mx))
+      placeMinimapButton(self)
+    end)
+  end)
+  button:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+
+  placeMinimapButton(button)
+  LZ.minimapButton = button
+end
+
+local loginEvents = CreateFrame("Frame")
+loginEvents:RegisterEvent("PLAYER_LOGIN")
+loginEvents:SetScript("OnEvent", createMinimapButton)

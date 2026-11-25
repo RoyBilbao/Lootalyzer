@@ -2,7 +2,10 @@
 ## Title: Lootalyzer
 ## Notes: Records farming sessions (kills, loot, gold, gathering, XP) and evaluates them
 ## Version: 0.1.0
+## IconTexture: Interface\Icons\INV_Misc_Bag_10
 ## SavedVariables: LootalyzerDB
 
 Core.lua
 Tracker.lua
+Summary.lua
+UI.lua

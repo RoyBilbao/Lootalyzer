@@ -100,6 +100,7 @@ local function sessionSeconds(session)
   if session == LZ.session then return LZ.now() end
   return session.activeSeconds or 0
 end
+LZ.sessionSeconds = sessionSeconds
 
 local function currentMap()
   local mapId = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
@@ -200,6 +201,7 @@ local function indexOf(session)
     if s == session then return i end
   end
 end
+LZ.indexOf = indexOf
 
 -- Commands ----------------------------------------------------------------------
 
@@ -294,6 +296,7 @@ local function showApis()
   local checks = {
     "issecretvalue", "COMBATLOG_XPGAIN_FIRSTPERSON", "UnitIsTapDenied", "UnitIsDead", "C_Timer.NewTicker", "GetLootSourceInfo", "GetLootSlotLink", "GetLootSlotInfo", "IsFishingLoot",
     "GetSpellInfo", "C_Spell.GetSpellName", "C_Map.GetBestMapForUnit", "GetCoinTextureString", "C_Timer.After", "UnitTokenFromGUID",
+    "GetItemInfo", "C_Item.GetItemInfo", "GetItemInfoInstant", "BackdropTemplateMixin", "UISpecialFrames", "Minimap",
   }
   for _, path in ipairs(checks) do
     local value = _G
@@ -325,13 +328,15 @@ SlashCmdList.LOOTALYZER = function(msg)
     delete(argument)
   elseif command == "apis" then
     showApis()
+  elseif command == "show" then
+    LZ.toggleWindow()
   else
     if LZ.session then
       summary(LZ.session, indexOf(LZ.session))
     else
       print("No session running.")
     end
-    print("Commands: /lz start | stop | list | mobs [n] | delete <n> | apis")
+    print("Commands: /lz start | stop | show | list | mobs [n] | delete <n> | apis")
   end
 end
 
