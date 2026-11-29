@@ -119,6 +119,7 @@ local function initDatabase()
   -- Future versions must migrate here instead of discarding recorded sessions.
   db.version = LZ.DB_VERSION
   db.sessions = db.sessions or {}
+  db.lootTrace = nil -- diagnosis data of an earlier test version
 
   -- names are in the client's language: start over when it changes
   local locale = GetLocale()

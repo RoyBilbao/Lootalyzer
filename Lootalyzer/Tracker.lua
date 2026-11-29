@@ -14,9 +14,10 @@
 -- and the chain of all reports (each kind once, delay after the first), e.g. "self:0.0,xp:0.1".
 --
 -- Loot:   LOOT_READY/LOOT_OPENED reads all slots and their source (GetLootSourceInfo); only slots that
---         are actually taken (LOOT_SLOT_CLEARED) are logged. Copper = GetMoney() difference while the
---         window was open (vendor sales cannot happen then). For creatures, own = 1 if the corpse was
---         our (or our group's) kill, 0 if someone else killed it (e.g. skinning foreign kills).
+--         are actually taken (LOOT_SLOT_CLEARED) are logged. Copper = GetMoney() difference from opening
+--         the window until the money is credited, which happens only after LOOT_CLOSED (PLAYER_MONEY);
+--         see onLootClosed. For creatures, own = 1 if the corpse was our (or our group's) kill, 0 if
+--         someone else killed it (e.g. skinning foreign kills).
 -- Kind:   gathering casts (UNIT_SPELLCAST_SUCCEEDED, matched by spell name so all ranks count) right
 --         before the loot window decide skin/mine/herb/...; IsFishingLoot() marks fishing.
 -- Values the client hands over as secret (issecretvalue) are ignored.
@@ -35,6 +36,7 @@ local MERGE_WINDOW = 3    -- seconds: reports by name belong to a kill this rece
 local KILL_DELAY = 1      -- seconds until a kill is written (other reports may still come)
 local QUEST_XP_WAIT = 5   -- seconds a turned-in quest waits for its XP update
 local CHAT_XP_WAIT = 3    -- seconds an XP chat line waits for its XP update
+local MONEY_WAIT = 2      -- seconds a closed loot window waits for its money (see onLootClosed)
 local BY_RANK = { self = 7, pet = 6, group = 5, died = 4, seen = 3, xp = 2, loot = 1 }
 
 local gatherKindByName -- spell name -> kind, built on first start (needs spell data)
@@ -46,6 +48,8 @@ local recentKills = {}   -- kill records of the last seconds (for reports by nam
 local looted = {}        -- kind .. source GUID already looted this session
 local lastGather         -- { kind, at }
 local loot               -- current loot window
+local waiting            -- closed loot window waiting for its money (see onLootClosed)
+local finishWaiting      -- function, defined with onLootClosed
 local lastXP, lastXPMax  -- XP baseline for PLAYER_XP_UPDATE
 local lastKill           -- last kill record (XP fallback without chat lines)
 local pendingQuests = {} -- { questId, xp, at } turned in, XP not yet matched
@@ -407,16 +411,19 @@ local function onLootReady()
   end
   lastGather = nil
 
+  finishWaiting() -- a new window: the previous one cannot wait for its money any longer
   loot = loot or { kind = kind, money = GetMoney() }
   loot.slots = {}
   for slot = 1, GetNumLootItems() do
     local guid = GetLootSourceInfo and plain((GetLootSourceInfo(slot)))
     local link = GetLootSlotLink(slot)
     local _, _, quantity = GetLootSlotInfo(slot)
+    local slotType = GetLootSlotType and GetLootSlotType(slot)
     loot.slots[slot] = {
       guid = guid,
       itemId = link and tonumber(link:match("item:(%d+)")),
       count = (quantity and quantity > 0) and quantity or 1,
+      money = slotType == 2 or (not slotType and not link), -- LOOT_SLOT_MONEY
     }
     loot.firstGuid = loot.firstGuid or guid
     if isCreature(guid) then mobInfo(guid) end -- corpse is usually target or mouseover now
@@ -437,29 +444,26 @@ local function kindOf(guid, gatherKind)
   return "other"
 end
 
-local function onLootClosed()
-  local window = loot
-  loot = nil
-  if not window or not window.slots then return end
-
-  -- group taken items by source; copper goes to the first source
+-- Writes the L lines of a closed loot window: one per source, copper to the first source.
+local function finishWindow(window)
   local bySource, order = {}, {}
-  local function group(key)
+  local function itemsOf(key)
     if not bySource[key] then
       bySource[key] = {}
       order[#order + 1] = key
     end
     return bySource[key]
   end
+  -- every source something was taken from gets a line (coins too, even if their money is unknown)
   for _, info in pairs(window.slots) do
-    if info.taken and info.itemId then
-      local items = group(info.guid or "none")
-      items[info.itemId] = (items[info.itemId] or 0) + info.count
+    if info.taken then
+      local items = itemsOf(info.guid or "none")
+      if info.itemId then items[info.itemId] = (items[info.itemId] or 0) + info.count end
     end
   end
   local copper = GetMoney() - window.money
   if copper < 0 then copper = 0 end
-  if copper > 0 then group(window.firstGuid or "none") end
+  if copper > 0 then itemsOf(window.firstGuid or "none") end
 
   local session = LZ.session
   local totals = session.totals
@@ -502,6 +506,41 @@ local function onLootClosed()
     LZ.log(("L|%d|%s|%d|%d|%d|%d|%s|%d|%d"):format(LZ.now(), kind, sourceId or 0, level, mapId, money,
       table.concat(parts, ","), again, own))
   end
+end
+
+-- The client changes the money only after LOOT_CLOSED (about 0.1 s later; PLAYER_MONEY). A window
+-- whose coins were taken but not yet credited waits for PLAYER_MONEY (at most MONEY_WAIT seconds).
+finishWaiting = function()
+  -- take, then process: a window is finished at most once, even if finishWindow fails
+  local window = waiting
+  waiting = nil
+  if window then finishWindow(window) end
+end
+
+local function onLootClosed()
+  -- take, then process: a window is closed at most once
+  local window = loot
+  loot = nil
+  if not window or not window.slots then return end
+  local coins = false
+  for _, info in pairs(window.slots) do
+    if info.money and info.taken then coins = true end
+  end
+  if coins and GetMoney() == window.money then
+    finishWaiting() -- an older window still waiting: finish it first
+    waiting = window
+    if C_Timer and C_Timer.After then
+      C_Timer.After(MONEY_WAIT, LZ.protect("loot money timer", function()
+        if waiting == window then finishWaiting() end
+      end))
+    end
+  else
+    finishWindow(window)
+  end
+end
+
+local function onMoney()
+  if waiting then finishWaiting() end
 end
 
 -- Gathering ---------------------------------------------------------------------
@@ -615,6 +654,7 @@ local EVENTS = {
   LOOT_OPENED = onLootReady,
   LOOT_SLOT_CLEARED = onSlotCleared,
   LOOT_CLOSED = onLootClosed,
+  PLAYER_MONEY = onMoney,
   UNIT_SPELLCAST_SUCCEEDED = onSpellcast,
   UNIT_PET = function() petGUID = plain(UnitGUID("pet")) end,
   PLAYER_XP_UPDATE = onXPUpdate,
@@ -626,7 +666,7 @@ local EVENTS = {
 }
 
 local function reset()
-  engaged, killed, recentKills, looted, lastGather, loot = {}, {}, {}, {}, nil, nil
+  engaged, killed, recentKills, looted, lastGather, loot, waiting = {}, {}, {}, {}, nil, nil, nil
   lastKill, pendingQuests, chatXP, chatXPWorks, seen = nil, {}, {}, false, {}
 end
 
@@ -643,6 +683,7 @@ function LZ.startTracking()
 end
 
 function LZ.stopTracking()
+  finishWaiting()
   for event in pairs(EVENTS) do LZ.off(event) end
   if ticker then ticker:Cancel() end
   ticker = nil
