@@ -2,6 +2,7 @@
 --
 -- Everything is stored in LootalyzerDB (account-wide SavedVariables):
 --   sessions[n]  one farming session (see newSession); the running one has no `stopped`
+--   errors[n]    Lua errors caught in event handlers and timers (last 20; see LZ.call)
 --   npcNames     npcId -> name of every creature seen (in the client's language), learned across
 --                sessions; names kills that were reported by GUID only
 --
@@ -31,6 +32,62 @@ local function print(...)
 end
 LZ.print = print
 
+-- Errors ------------------------------------------------------------------------
+--
+-- The client hides Lua errors unless "scriptErrors" is on. Event handlers and timers therefore run
+-- through LZ.call: an error is printed once per login and kept in LootalyzerDB.errors with its stack,
+-- so it can be read after /reload (or with /lz errors).
+
+local MAX_ERRORS = 20
+local printedErrors = {}
+
+local function recordError(where, err)
+  local message = type(err) == "table" and tostring(err.message) or tostring(err)
+  local stack = type(err) == "table" and err.stack or nil
+  local db = LZ.db
+  if db then
+    db.errors = db.errors or {}
+    local found
+    for _, e in ipairs(db.errors) do
+      if e.where == where and e.message == message then found = e end
+    end
+    if found then
+      found.count, found.last = found.count + 1, time()
+    else
+      table.insert(db.errors, { where = where, message = message, stack = stack, count = 1, first = time(),
+        last = time() })
+      while #db.errors > MAX_ERRORS do table.remove(db.errors, 1) end
+    end
+  end
+  local key = where .. message
+  if not printedErrors[key] then
+    printedErrors[key] = true
+    print(("|cfff07a70Error in %s:|r %s (saved; /lz errors)"):format(where, message))
+  end
+end
+
+local function catch(message)
+  local stack
+  if debugstack then
+    stack = debugstack(2)
+  elseif debug and debug.traceback then
+    stack = debug.traceback("", 2)
+  end
+  return { message = message, stack = stack }
+end
+
+-- Calls f(...) and records an error instead of losing it.
+function LZ.call(where, f, ...)
+  local n, args = select("#", ...), { ... }
+  local ok, err = xpcall(function() return f(unpack(args, 1, n)) end, catch)
+  if not ok then recordError(where, err) end
+end
+
+-- f wrapped with LZ.call, e.g. for timers.
+function LZ.protect(where, f)
+  return function(...) return LZ.call(where, f, ...) end
+end
+
 -- Events ------------------------------------------------------------------------
 
 -- WoW delivers events only to frames, so an invisible frame acts as receiver.
@@ -51,7 +108,7 @@ end
 
 frame:SetScript("OnEvent", function(_, event, ...)
   local handler = LZ.handlers[event]
-  if handler then handler(...) end
+  if handler then LZ.call(event, handler, ...) end
 end)
 
 -- Database ----------------------------------------------------------------------
@@ -291,6 +348,23 @@ local function delete(argument)
   end
 end
 
+-- Caught Lua errors (newest last); "clear" removes them.
+local function showErrors(argument)
+  local errors = LZ.db.errors or {}
+  if argument == "clear" then
+    LZ.db.errors = {}
+    print("Errors cleared.")
+  elseif #errors == 0 then
+    print("No errors recorded.")
+  else
+    for i = math.max(1, #errors - 4), #errors do
+      local e = errors[i]
+      print(("%s %dx in %s: %s"):format(date("%Y-%m-%d %H:%M", e.last), e.count, e.where, e.message))
+    end
+    print("The full stacks are in the SavedVariables (LootalyzerDB.errors) after /reload.")
+  end
+end
+
 -- Lists which APIs and events this client has (Forever mixes Classic and Retail APIs).
 local function showApis()
   local checks = {
@@ -330,13 +404,15 @@ SlashCmdList.LOOTALYZER = function(msg)
     showApis()
   elseif command == "show" then
     LZ.toggleWindow()
+  elseif command == "errors" then
+    showErrors(argument)
   else
     if LZ.session then
       summary(LZ.session, indexOf(LZ.session))
     else
       print("No session running.")
     end
-    print("Commands: /lz start | stop | show | list | mobs [n] | delete <n> | apis")
+    print("Commands: /lz start | stop | show | list | mobs [n] | delete <n> | errors [clear] | apis")
   end
 end
 

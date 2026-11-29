@@ -527,14 +527,14 @@ local function createWindow()
 
   -- items the client loads later: show them once they arrive (a short pause collects several)
   itemEvents = CreateFrame("Frame")
-  itemEvents:SetScript("OnEvent", function()
+  itemEvents:SetScript("OnEvent", LZ.protect("item refresh", function()
     if refreshPending then return end
     refreshPending = true
     C_Timer.After(0.3, function()
       refreshPending = false
-      if frame:IsShown() then LZ.refreshWindow() end
+      if frame:IsShown() then LZ.call("item refresh", LZ.refreshWindow) end
     end)
-  end)
+  end))
   frame:SetScript("OnShow", function() itemEvents:RegisterEvent("GET_ITEM_INFO_RECEIVED") end)
   frame:SetScript("OnHide", function()
     itemEvents:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
@@ -647,4 +647,4 @@ end
 
 local loginEvents = CreateFrame("Frame")
 loginEvents:RegisterEvent("PLAYER_LOGIN")
-loginEvents:SetScript("OnEvent", createMinimapButton)
+loginEvents:SetScript("OnEvent", LZ.protect("minimap button", createMinimapButton))

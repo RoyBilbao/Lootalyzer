@@ -331,7 +331,7 @@ local function reportKill(guid, name, by)
   lastKill = kill
 
   if C_Timer and C_Timer.After then
-    C_Timer.After(KILL_DELAY, function() writeKill(session, kill) end)
+    C_Timer.After(KILL_DELAY, LZ.protect("kill timer", function() writeKill(session, kill) end))
   else
     writeKill(session, kill)
   end
@@ -575,7 +575,7 @@ local function onXPUpdate(unit)
 
   local session, t, at = LZ.session, LZ.now(), GetTime()
   if C_Timer and C_Timer.After then
-    C_Timer.After(0.5, function() attributeXP(session, t, gained, at) end)
+    C_Timer.After(0.5, LZ.protect("XP timer", function() attributeXP(session, t, gained, at) end))
   else
     attributeXP(session, t, gained, at)
   end
@@ -639,7 +639,7 @@ function LZ.startTracking()
   LZ.session.mobs = LZ.session.mobs or {}
   for event, handler in pairs(EVENTS) do LZ.on(event, handler) end
   if ticker then ticker:Cancel() end
-  ticker = C_Timer and C_Timer.NewTicker and C_Timer.NewTicker(0.25, scanUnits)
+  ticker = C_Timer and C_Timer.NewTicker and C_Timer.NewTicker(0.25, LZ.protect("unit scan", scanUnits))
 end
 
 function LZ.stopTracking()
