@@ -256,6 +256,7 @@ local function writeKill(session, kill)
     table.insert(session.log, line)
     kill.logIndex = #session.log
   end
+  LZ.logChanged()
 end
 
 -- Reports one death. guid may be nil (XP chat line: name only). Returns the kill record.
@@ -569,6 +570,7 @@ local function attributeXP(session, t, gained, at)
     totals.xp = (totals.xp or 0) + amount
     totals[XP_TOTAL[kind]] = (totals[XP_TOTAL[kind]] or 0) + amount
     table.insert(session.log, ("X|%d|%s|%d|%d"):format(t, kind, amount, id or 0))
+    LZ.logChanged()
   end
   local now = GetTime()
 

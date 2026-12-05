@@ -1,6 +1,8 @@
 -- The Lootalyzer window: a list of all sessions and the detail page of one session (with ◀ ▶ to
--- the previous/next session), opened by the minimap button or /lz show. The window shows the state
--- at the moment it was opened or a page was changed; it does not follow a running session live.
+-- the previous/next session), opened by the minimap button or /lz show. A bar at the top starts and
+-- stops sessions and shows the running one. While the window is open it checks every second: clock and
+-- per hour values of the running session move on; its pages are evaluated and drawn again only when
+-- its log changed (LZ.logVersion). Other sessions are drawn once.
 -- Item values follow the price setting (see Summary.lua and Settings.lua); items the client is still
 -- loading are filled in when GET_ITEM_INFO_RECEIVED arrives.
 
@@ -26,6 +28,8 @@ local frame          -- main window (created on first use)
 local view = "list"  -- "list" or "detail"
 local detailIndex    -- session shown on the detail page
 local expanded = {}  -- mob/node keys whose drops are shown
+local live = {}      -- summary of the running session and the log version it was made from
+local runningRow     -- list row of the running session (its times move on every second)
 
 -- Helpers -------------------------------------------------------------------------
 
@@ -71,6 +75,25 @@ local function levelProgress(level, xp, xpMax)
 end
 
 local function hideTooltip() GameTooltip:Hide() end
+
+local function runningIndex() return LZ.session and LZ.indexOf(LZ.session) end
+
+-- Summary of a session; the running one is evaluated again only when its log changed.
+local function summaryOf(session)
+  if session ~= LZ.session then return LZ.summarize(session) end
+  if live.session ~= session or live.version ~= LZ.logVersion or not live.summary then
+    live.session, live.version = session, LZ.logVersion
+    live.summary = LZ.summarize(session)
+  else
+    LZ.updateRates(live.summary)
+  end
+  return live.summary
+end
+
+-- true if the running session's log changed since its summary was made
+local function liveChanged()
+  return LZ.session ~= nil and (live.session ~= LZ.session or live.version ~= LZ.logVersion)
+end
 
 -- Canvas: rows of text cells in a scroll frame --------------------------------------
 --
@@ -185,9 +208,22 @@ end
 
 local showDetail
 
+local function listTexts(index, session, summary)
+  local t = summary.totals
+  local zone = summary.zones[1] or "?"
+  if #summary.zones > 1 then zone = zone .. (" +%d"):format(#summary.zones - 1) end
+  local started = sessionDate(session)
+  if summary.running then started = started .. " |cff5cc47a(running)|r" end
+  return {
+    tostring(index), started, session.character or "?", zone, LZ.formatDuration(summary.seconds),
+    money(t.total), money(t.totalPerHour), t.xpPerHour and LZ.formatNumber(t.xpPerHour) or "-",
+  }
+end
+
 local function renderList()
   local canvas = frame.listCanvas
   canvas:reset()
+  runningRow = nil
   local sessions = LZ.db.sessions
   if #sessions == 0 then
     canvas:space(8)
@@ -203,19 +239,11 @@ local function renderList()
   end
   for n, index in ipairs(order) do
     local session = sessions[index]
-    local summary = LZ.summarize(session)
-    local t = summary.totals
-    local zone = summary.zones[1] or "?"
-    if #summary.zones > 1 then zone = zone .. (" +%d"):format(#summary.zones - 1) end
-    local started = sessionDate(session)
-    if summary.running then started = started .. " |cff5cc47a(running)|r" end
-    canvas:add(LIST_COLUMNS, {
-      tostring(index), started, session.character or "?", zone, LZ.formatDuration(summary.seconds),
-      money(t.total), money(t.totalPerHour), t.xpPerHour and LZ.formatNumber(t.xpPerHour) or "-",
-    }, {
+    local row = canvas:add(LIST_COLUMNS, listTexts(index, session, summaryOf(session)), {
       stripe = n % 2 == 0,
       onClick = function() showDetail(index) end,
     })
+    if session == LZ.session then runningRow = row end
   end
   canvas:finish()
 end
@@ -308,18 +336,10 @@ local function setTile(tile, value, sub)
   tile.sub:SetText(sub or "")
 end
 
-renderDetail = function()
+-- title, navigation and tiles of the detail page (the parts that move with the clock)
+local function renderDetailTop(session, summary)
   local sessions = LZ.db.sessions
-  local session = detailIndex and sessions[detailIndex]
-  if not session then
-    view = "list"
-    LZ.refreshWindow()
-    return
-  end
-  local summary = LZ.summarize(session)
   local t = summary.totals
-
-  -- title, navigation
   local title = ("#%d  %s  %s"):format(detailIndex, sessionDate(session), session.character or "?")
   if summary.running then title = title .. "  |cff5cc47a(running)|r" end
   frame.detailTitle:SetText(title)
@@ -340,6 +360,18 @@ renderDetail = function()
   setTile(tiles[4], money(t.itemValue), ("%s items (%s)"):format(LZ.formatNumber(t.items), LZ.priceSourceName()))
   setTile(tiles[5], LZ.formatNumber(t.xp), t.xpPerHour and (LZ.formatNumber(t.xpPerHour) .. " per hour") or "")
   setTile(tiles[6], LZ.formatNumber(t.kills), ("%d own killing blows"):format(t.ownKills))
+end
+
+renderDetail = function()
+  local session = detailIndex and LZ.db.sessions[detailIndex]
+  if not session then
+    view = "list"
+    LZ.refreshWindow()
+    return
+  end
+  local summary = summaryOf(session)
+  local t = summary.totals
+  renderDetailTop(session, summary)
 
   local canvas = frame.detailCanvas
   canvas:reset()
@@ -488,6 +520,92 @@ end
 
 local itemEvents -- frame listening for item data while the window is open
 local refreshPending
+local ticker     -- the window's one-second clock while it is open
+
+-- Session bar --------------------------------------------------------------------
+
+local function renderBar()
+  local session = LZ.session
+  if session then
+    local summary = summaryOf(session)
+    local t = summary.totals
+    frame.sessionButton:SetText("Stop session")
+    frame.statusText:SetText(("|cff5cc47a#%d running|r   %s   %s   %s per hour"):format(runningIndex(),
+      LZ.formatClock(summary.seconds), money(t.total), money(t.totalPerHour)))
+    frame.status:EnableMouse(true)
+  else
+    frame.sessionButton:SetText("Start session")
+    frame.statusText:SetText("|cff7f7f7fNo session running|r")
+    frame.status:EnableMouse(false)
+  end
+end
+
+-- Start shows the new session; stop shows the stopped one with its final result.
+local function startOrStop()
+  if LZ.session then
+    local index = runningIndex()
+    LZ.stopSession()
+    showDetail(index)
+  else
+    LZ.startSession()
+    local index = runningIndex()
+    if index then showDetail(index) end
+  end
+end
+
+local function createBar(parent)
+  local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+  button:SetSize(110, 24)
+  button:SetPoint("TOPLEFT", PAD, -42)
+  button:SetScript("OnClick", function() startOrStop() end)
+  frame.sessionButton = button
+
+  local status = CreateFrame("Button", nil, parent)
+  status:SetSize(CONTENT_WIDTH - 130, 24)
+  status:SetPoint("LEFT", button, "RIGHT", 12, 0)
+  local text = status:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  text:SetPoint("LEFT")
+  text:SetJustifyH("LEFT")
+  status:SetScript("OnClick", function()
+    local index = runningIndex()
+    if index then showDetail(index) end
+  end)
+  status:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine("Click to show the running session", 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  status:SetScript("OnLeave", hideTooltip)
+  frame.status, frame.statusText = status, text
+
+  local line = parent:CreateTexture(nil, "ARTWORK")
+  line:SetColorTexture(0.5, 0.4, 0.2, 0.6)
+  line:SetHeight(1)
+  line:SetPoint("TOPLEFT", PAD, -72)
+  line:SetPoint("TOPRIGHT", -PAD, -72)
+end
+
+-- Every second: the running session's clock and rates move on. Its detail page is drawn again only
+-- when its log changed; in the list only its row changes.
+local function tick()
+  if not frame:IsShown() then return end
+  local running = runningIndex()
+  local showsRunning = running and (view == "list" or detailIndex == running)
+  if showsRunning and view == "detail" and liveChanged() then
+    local offset = frame.detailCanvas.scroll:GetVerticalScroll()
+    LZ.refreshWindow()
+    frame.detailCanvas.scroll:SetVerticalScroll(offset)
+    return
+  end
+  renderBar()
+  if not showsRunning then return end
+  local summary = summaryOf(LZ.session)
+  if view == "detail" then
+    renderDetailTop(LZ.session, summary)
+  elseif runningRow then
+    for i, text in ipairs(listTexts(running, LZ.session, summary)) do runningRow.cells[i]:SetText(text) end
+  end
+end
 
 local function createWindow()
   frame = CreateFrame("Frame", "LootalyzerFrame", UIParent, "BackdropTemplate")
@@ -528,9 +646,10 @@ local function createWindow()
   close:SetPoint("TOPRIGHT", -6, -6)
 
   frame.settingsButton = LZ.cogButton(frame, title)
+  createBar(frame)
 
   local content = CreateFrame("Frame", nil, frame)
-  content:SetPoint("TOPLEFT", PAD, -46)
+  content:SetPoint("TOPLEFT", PAD, -82)
   content:SetPoint("BOTTOMRIGHT", -PAD, PAD)
 
   -- list page
@@ -585,16 +704,23 @@ local function createWindow()
       if frame:IsShown() then LZ.call("item refresh", LZ.refreshWindow) end
     end)
   end))
-  frame:SetScript("OnShow", function() itemEvents:RegisterEvent("GET_ITEM_INFO_RECEIVED") end)
+  frame:SetScript("OnShow", function()
+    itemEvents:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+    if not ticker and C_Timer and C_Timer.NewTicker then ticker = C_Timer.NewTicker(1, LZ.protect("window clock", tick)) end
+  end)
   frame:SetScript("OnHide", function()
     itemEvents:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
+    if ticker then ticker:Cancel() end
+    ticker = nil
     hideTooltip()
   end)
 end
 
--- Draws the current page again (with the data of this moment).
+-- Draws the bar and the current page again (with the data of this moment, prices included).
 function LZ.refreshWindow()
   if not frame then return end
+  live = {}
+  renderBar()
   if view == "detail" then
     frame.listPage:Hide()
     frame.detailPage:Show()
@@ -624,6 +750,11 @@ function LZ.openWindow()
   if not frame then createWindow() end
   frame:Show()
   LZ.refreshWindow()
+end
+
+-- A session was started, stopped or deleted (also by /lz): draw the open window again.
+function LZ.sessionsChanged()
+  if frame and frame:IsShown() then LZ.refreshWindow() end
 end
 
 function LZ.toggleWindow()

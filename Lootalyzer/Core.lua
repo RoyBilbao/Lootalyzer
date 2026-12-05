@@ -174,8 +174,22 @@ local function currentMap()
 end
 LZ.currentMap = currentMap
 
+-- Counts every change of the running session's log (new or rewritten line); the window draws the
+-- running session again only when it moved.
+LZ.logVersion = 0
+
+function LZ.logChanged()
+  LZ.logVersion = LZ.logVersion + 1
+end
+
 function LZ.log(line)
   table.insert(LZ.session.log, line)
+  LZ.logChanged()
+end
+
+-- Tells the window that a session was started, stopped or deleted.
+local function sessionsChanged()
+  if LZ.sessionsChanged then LZ.call("window", LZ.sessionsChanged) end
 end
 
 local function resume(session)
@@ -275,7 +289,9 @@ local function start()
   resume(session)
   currentMap()
   print(("Session #%d started."):format(#LZ.db.sessions))
+  sessionsChanged()
 end
+LZ.startSession = start
 
 local function stop()
   local session = LZ.session
@@ -293,7 +309,9 @@ local function stop()
   LZ.session = nil
   summary(session, indexOf(session))
   print("Session stopped. /reload writes it to disk.")
+  sessionsChanged()
 end
+LZ.stopSession = stop
 
 local function list()
   local sessions = LZ.db.sessions
@@ -348,6 +366,7 @@ local function delete(argument)
   else
     table.remove(LZ.db.sessions, index)
     print(("Session #%d deleted."):format(index))
+    sessionsChanged()
   end
 end
 

@@ -383,21 +383,15 @@ function LZ.summarize(session)
     killsBy[kill.by] = (killsBy[kill.by] or 0) + 1
   end
 
-  local seconds = LZ.sessionSeconds and LZ.sessionSeconds(session) or session.activeSeconds or 0
-  local hours = seconds / 3600
-  local total = copper + questCopper + itemValue
-  local function perHour(value) return hours > 0 and math.floor(value / hours + 0.5) or nil end
-
-  return {
+  local summary = {
     session = session,
     running = not session.stopped,
-    seconds = seconds,
     zones = zoneNames(session),
     totals = {
       kills = #kills, ownKills = ownKills, lootWindows = lootWindows, items = itemCount, copper = copper,
       questCopper = questCopper, itemValue = itemValue, pendingItems = pending, unpricedItems = unpriced,
-      total = total, totalPerHour = perHour(total), xp = xpTotal, xpMob = xpBy.mob, xpQuest = xpBy.quest,
-      xpOther = xpBy.other, xpPerHour = perHour(xpTotal), quests = #quests,
+      total = copper + questCopper + itemValue, xp = xpTotal, xpMob = xpBy.mob, xpQuest = xpBy.quest,
+      xpOther = xpBy.other, quests = #quests,
     },
     killsBy = killsBy,
     kinds = sortedValues(kinds, function(a, b)
@@ -412,6 +406,21 @@ function LZ.summarize(session)
       return a.itemId < b.itemId
     end),
   }
+  LZ.updateRates(summary)
+  return summary
+end
+
+-- Sets the active seconds and the per hour values of a summary; for a running session the time moves
+-- on without new log lines, so the window calls this again every second.
+function LZ.updateRates(summary)
+  local session = summary.session
+  local seconds = LZ.sessionSeconds and LZ.sessionSeconds(session) or session.activeSeconds or 0
+  local hours = seconds / 3600
+  local function perHour(value) return hours > 0 and math.floor(value / hours + 0.5) or nil end
+  local t = summary.totals
+  summary.seconds = seconds
+  t.totalPerHour = perHour(t.total)
+  t.xpPerHour = perHour(t.xp)
 end
 
 -- Formatting ------------------------------------------------------------------------
@@ -432,6 +441,12 @@ end
 function LZ.formatDuration(seconds)
   seconds = math.floor(seconds or 0)
   return ("%dh %02dm"):format(math.floor(seconds / 3600), math.floor(seconds / 60) % 60)
+end
+
+-- "1:02:03" (hours, minutes, seconds) for a running clock
+function LZ.formatClock(seconds)
+  seconds = math.floor(seconds or 0)
+  return ("%d:%02d:%02d"):format(math.floor(seconds / 3600), math.floor(seconds / 60) % 60, seconds % 60)
 end
 
 function LZ.formatLevel(level)
