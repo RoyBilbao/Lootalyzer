@@ -4,8 +4,10 @@
 ## Version: 0.1.0
 ## IconTexture: Interface\Icons\INV_Misc_Bag_10
 ## SavedVariables: LootalyzerDB
+## OptionalDeps: Auctionator
 
 Core.lua
 Tracker.lua
 Summary.lua
 UI.lua
+Settings.lua

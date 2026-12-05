@@ -1,8 +1,8 @@
 -- The Lootalyzer window: a list of all sessions and the detail page of one session (with ◀ ▶ to
 -- the previous/next session), opened by the minimap button or /lz show. The window shows the state
 -- at the moment it was opened or a page was changed; it does not follow a running session live.
--- Item values are vendor prices (see Summary.lua); items the client is still loading are filled
--- in when GET_ITEM_INFO_RECEIVED arrives.
+-- Item values follow the price setting (see Summary.lua and Settings.lua); items the client is still
+-- loading are filled in when GET_ITEM_INFO_RECEIVED arrives.
 
 local _, LZ = ...
 
@@ -233,14 +233,37 @@ local NODE_COLUMNS = {
 }
 local ITEM_COLUMNS = { { 4, 300 }, { 310, 60, "RIGHT" }, { 376, 100, "RIGHT" }, { 482, 120, "RIGHT" }, { 616, 160 } }
 
-local function itemTooltip(itemId, unitValue)
+-- item tooltip with the prices Lootalyzer knows and the one it counts
+local function itemTooltip(itemId)
   return function(row)
     GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
     GameTooltip:SetHyperlink("item:" .. itemId)
-    if unitValue then
-      GameTooltip:AddLine("Lootalyzer: vendor price " .. LZ.formatMoney(unitValue) .. " each", 1, 1, 1)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Lootalyzer", 1, 0.82, 0)
+    local vendor = LZ.vendorPrice(itemId)
+    GameTooltip:AddLine("Vendor: " .. (vendor and LZ.formatMoney(vendor) .. " each" or "no price"), 1, 1, 1)
+    if LZ.hasAuctionPrices() then
+      local auction, age = LZ.auctionPrice(itemId)
+      local text = auction and LZ.formatMoney(auction) .. " each" or "no price"
+      if auction then
+        if not age then
+          text = text .. " (older than 3 weeks)"
+        elseif age == 0 then
+          text = text .. " (today)"
+        else
+          text = text .. (" (%d days old)"):format(age)
+        end
+      end
+      GameTooltip:AddLine("Auction house: " .. text, 1, 1, 1)
+    end
+    local value, source = LZ.itemValue(itemId)
+    if value then
+      local from = source == "auction" and "auction house, after the 5% cut" or LZ.priceSourceName(source)
+      GameTooltip:AddLine(("Counted: %s (%s)"):format(LZ.formatMoney(value), from), 0.36, 0.77, 0.48)
+    elseif source == "pending" then
+      GameTooltip:AddLine("Still loading: counted once the item is known", 0.6, 0.6, 0.6)
     else
-      GameTooltip:AddLine("Lootalyzer: no vendor price (counted as 0)", 0.6, 0.6, 0.6)
+      GameTooltip:AddLine("Counted as 0", 0.6, 0.6, 0.6)
     end
     GameTooltip:Show()
   end
@@ -273,11 +296,10 @@ end
 
 local function addDrops(canvas, drops)
   for _, drop in ipairs(drops) do
-    local unitValue = LZ.itemValue(drop.itemId)
     canvas:add(DROP_COLUMNS, {
       itemText(drop.itemId), kindName(drop.kind), LZ.formatNumber(drop.count), ("%.0f%%"):format(drop.rate * 100),
       money(drop.value),
-    }, { onEnter = itemTooltip(drop.itemId, unitValue) })
+    }, { onEnter = itemTooltip(drop.itemId) })
   end
 end
 
@@ -315,7 +337,7 @@ renderDetail = function()
   setTile(tiles[2], money(t.totalPerHour), "total per hour")
   setTile(tiles[3], money(t.copper), t.questCopper > 0 and ("+ %s quests"):format(LZ.formatMoney(t.questCopper))
     or "looted")
-  setTile(tiles[4], money(t.itemValue), ("%s items (vendor)"):format(LZ.formatNumber(t.items)))
+  setTile(tiles[4], money(t.itemValue), ("%s items (%s)"):format(LZ.formatNumber(t.items), LZ.priceSourceName()))
   setTile(tiles[5], LZ.formatNumber(t.xp), t.xpPerHour and (LZ.formatNumber(t.xpPerHour) .. " per hour") or "")
   setTile(tiles[6], LZ.formatNumber(t.kills), ("%d own killing blows"):format(t.ownKills))
 
@@ -378,14 +400,14 @@ renderDetail = function()
     for i, kind in ipairs(row.kinds) do from[i] = kindName(kind) end
     canvas:add(ITEM_COLUMNS, {
       itemText(row.itemId), LZ.formatNumber(row.count), money(row.unitValue), money(row.value), table.concat(from, ", "),
-    }, { stripe = n % 2 == 0, onEnter = itemTooltip(row.itemId, row.unitValue) })
+    }, { stripe = n % 2 == 0, onEnter = itemTooltip(row.itemId) })
   end
 
   -- notes
   canvas:space(8)
   if t.pendingItems > 0 then canvas:note(("%d items are still loading; their value follows."):format(t.pendingItems)) end
   if t.unpricedItems > 0 then
-    canvas:note(("%d items have no vendor price and count as 0."):format(t.unpricedItems))
+    canvas:note(("%d items have no price and count as 0."):format(t.unpricedItems))
   end
   if t.quests > 0 then canvas:note(("%d quests turned in."):format(t.quests)) end
   local reports = {}
@@ -394,6 +416,32 @@ renderDetail = function()
   end
   if #reports > 0 then canvas:note("Kills by best report: " .. table.concat(reports, ", ")) end
   canvas:finish()
+end
+
+-- Small cogwheel button right of a title text; opens the settings window.
+function LZ.cogButton(parent, title)
+  local button = CreateFrame("Button", nil, parent)
+  button:SetSize(16, 16)
+  button:SetPoint("LEFT", title, "RIGHT", 8, 0)
+  local icon = button:CreateTexture(nil, "ARTWORK")
+  icon:SetAllPoints()
+  local ok = icon.SetAtlas and pcall(icon.SetAtlas, icon, "OptionsIcon-Brown", false)
+  if not ok or not (icon:GetTexture() or (icon.GetAtlas and icon:GetAtlas())) then
+    icon:SetTexture("Interface\\Buttons\\UI-OptionsButton") -- older clients' cogwheel
+  end
+  icon:SetAlpha(0.8)
+  button:SetScript("OnEnter", function(self)
+    icon:SetAlpha(1)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine("Settings", 1, 0.82, 0)
+    GameTooltip:Show()
+  end)
+  button:SetScript("OnLeave", function()
+    icon:SetAlpha(0.8)
+    hideTooltip()
+  end)
+  button:SetScript("OnClick", function() LZ.toggleSettings() end)
+  return button
 end
 
 -- Window --------------------------------------------------------------------------
@@ -478,6 +526,8 @@ local function createWindow()
 
   local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
   close:SetPoint("TOPRIGHT", -6, -6)
+
+  frame.settingsButton = LZ.cogButton(frame, title)
 
   local content = CreateFrame("Frame", nil, frame)
   content:SetPoint("TOPLEFT", PAD, -46)
@@ -586,8 +636,8 @@ end
 
 -- Minimap button --------------------------------------------------------------------
 --
--- Left click opens/closes the window; dragging moves the button around the minimap
--- (angle saved in LootalyzerDB.minimapAngle).
+-- Left click opens/closes the window, right click the settings; dragging moves the button around
+-- the minimap (angle saved in LootalyzerDB.minimapAngle).
 
 local function placeMinimapButton(button)
   local angle = math.rad(LZ.db.minimapAngle or 200)
@@ -602,7 +652,7 @@ local function createMinimapButton()
   button:SetSize(31, 31)
   button:SetFrameStrata("MEDIUM")
   button:SetFrameLevel((Minimap:GetFrameLevel() or 0) + 8)
-  button:RegisterForClicks("LeftButtonUp")
+  button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   button:RegisterForDrag("LeftButton")
   button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
 
@@ -620,11 +670,14 @@ local function createMinimapButton()
   border:SetSize(54, 54)
   border:SetPoint("TOPLEFT")
 
-  button:SetScript("OnClick", function() LZ.toggleWindow() end)
+  button:SetScript("OnClick", function(_, mouseButton)
+    if mouseButton == "RightButton" then LZ.toggleSettings() else LZ.toggleWindow() end
+  end)
   button:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     GameTooltip:AddLine("Lootalyzer", 1, 0.82, 0)
     GameTooltip:AddLine("Click: show sessions", 1, 1, 1)
+    GameTooltip:AddLine("Right-click: settings", 1, 1, 1)
     GameTooltip:AddLine("Drag: move this button", 0.8, 0.8, 0.8)
     GameTooltip:Show()
   end)

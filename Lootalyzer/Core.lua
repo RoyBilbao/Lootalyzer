@@ -5,6 +5,7 @@
 --   errors[n]    Lua errors caught in event handlers and timers (last 20; see LZ.call)
 --   npcNames     npcId -> name of every creature seen (in the client's language), learned across
 --                sessions; names kills that were reported by GUID only
+--   settings     options of the settings window: priceSource = vendor (default), auction, best
 --
 -- Events are stored as compact strings in session.log (one line each, read by the evaluation):
 --   K|t|npcId|level|mapId|by|sources                   kill (level 0 = unknown, -1 = "??"); by = best report:
@@ -120,6 +121,7 @@ local function initDatabase()
   db.version = LZ.DB_VERSION
   db.sessions = db.sessions or {}
   db.lootTrace = nil -- diagnosis data of an earlier test version
+  if type(db.settings) ~= "table" then db.settings = {} end
 
   -- names are in the client's language: start over when it changes
   local locale = GetLocale()
@@ -407,13 +409,15 @@ SlashCmdList.LOOTALYZER = function(msg)
     LZ.toggleWindow()
   elseif command == "errors" then
     showErrors(argument)
+  elseif command == "settings" or command == "options" or command == "config" then
+    LZ.toggleSettings()
   else
     if LZ.session then
       summary(LZ.session, indexOf(LZ.session))
     else
       print("No session running.")
     end
-    print("Commands: /lz start | stop | show | list | mobs [n] | delete <n> | errors [clear] | apis")
+    print("Commands: /lz start | stop | show | settings | list | mobs [n] | delete <n> | errors [clear] | apis")
   end
 end
 

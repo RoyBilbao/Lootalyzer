@@ -1,9 +1,11 @@
 -- Evaluates one session from its log: totals, value per hour, mobs by name + level with drops,
 -- gathering sources and all items with their value.
 --
--- Item value = what a vendor pays (GetItemInfo, sell price). Items the client has not loaded yet
--- count as 0 and are reported as pending (GET_ITEM_INFO_RECEIVED brings them later); items without
--- a sell price count as 0 and are reported as unpriced.
+-- Item value depends on the setting LootalyzerDB.settings.priceSource (see LZ.itemValue): the vendor
+-- price (GetItemInfo, sell price), the auction house price (from Auctionator's scans, if that addon is
+-- loaded) or the higher of both. Items the client has not loaded yet count as 0 and are reported as
+-- pending (GET_ITEM_INFO_RECEIVED brings them later); items without any price count as 0 and are
+-- reported as unpriced.
 
 local _, LZ = ...
 
@@ -31,11 +33,81 @@ function LZ.itemInfo(itemId)
   return info
 end
 
--- Value of one item and where it comes from ("vendor"); nil while unknown or without a price.
+-- Prices --------------------------------------------------------------------------
+--
+-- priceSource: "best" (default: the highest price known from any source), "auction" (auction house
+-- price; the vendor price where none is known, e.g. for soulbound items) or "vendor". An auction house
+-- price counts after the auction house cut of 5 %, as that is what a sale brings. Without Auctionator
+-- only vendor prices exist ("best" is then the vendor price); the chosen setting is kept for when it is
+-- loaded again.
+
+local PRICE_SOURCE_NAMES = { vendor = "vendor", auction = "auction house", best = "best price" }
+local CALLER_ID = "Lootalyzer" -- Auctionator's API wants the name of the calling addon
+local AUCTION_CUT = 0.05
+
+local function auctionApi()
+  local api = Auctionator and Auctionator.API and Auctionator.API.v1
+  if type(api) == "table" and type(api.GetAuctionPriceByItemID) == "function" then return api end
+end
+
+-- true if auction house prices can be read (Auctionator is loaded)
+function LZ.hasAuctionPrices() return auctionApi() ~= nil end
+
+-- Auction house price of one item (copper) and the age of that price in days (nil if older than
+-- three weeks); nil if none is known.
+function LZ.auctionPrice(itemId)
+  local api = auctionApi()
+  if not api then return nil end
+  local ok, price = pcall(api.GetAuctionPriceByItemID, CALLER_ID, itemId)
+  if not ok or type(price) ~= "number" or price <= 0 then return nil end
+  local age
+  if api.GetAuctionAgeByItemID then
+    local okAge, days = pcall(api.GetAuctionAgeByItemID, CALLER_ID, itemId)
+    if okAge and type(days) == "number" then age = days end
+  end
+  return price, age
+end
+
+-- The price source chosen in the settings (also when Auctionator is missing); "best" if none was chosen.
+function LZ.chosenPriceSource()
+  local source = LZ.db and LZ.db.settings and LZ.db.settings.priceSource
+  if PRICE_SOURCE_NAMES[source] then return source end
+  return "best"
+end
+
+-- The price source in effect: the chosen one, or "vendor" while Auctionator is missing.
+function LZ.priceSource()
+  local source = LZ.chosenPriceSource()
+  if source ~= "vendor" and not auctionApi() then return "vendor" end
+  return source
+end
+
+function LZ.priceSourceName(source) return PRICE_SOURCE_NAMES[source or LZ.priceSource()] end
+
+-- What selling one item on the auction house brings (after the cut); nil if no price is known.
+function LZ.auctionValue(itemId)
+  local price = LZ.auctionPrice(itemId)
+  if price then return math.floor(price * (1 - AUCTION_CUT)) end
+end
+
+-- Vendor price of one item (copper); nil if it has none or the client is still loading it.
+function LZ.vendorPrice(itemId)
+  local info = LZ.itemInfo(itemId)
+  if info.known and info.sellPrice and info.sellPrice > 0 then return info.sellPrice end
+end
+
+-- Value of one item and where it comes from ("vendor" or "auction"); nil, "pending" while the client
+-- loads the item; nil, nil without any price.
 function LZ.itemValue(itemId)
   local info = LZ.itemInfo(itemId)
   if not info.known then return nil, "pending" end
-  if info.sellPrice and info.sellPrice > 0 then return info.sellPrice, "vendor" end
+  local vendor = LZ.vendorPrice(itemId)
+  local source = LZ.priceSource()
+  if source ~= "vendor" then
+    local auction = LZ.auctionValue(itemId)
+    if auction and (source == "auction" or not vendor or auction > vendor) then return auction, "auction" end
+  end
+  if vendor then return vendor, "vendor" end
   return nil, nil
 end
 
