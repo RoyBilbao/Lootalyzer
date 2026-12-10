@@ -3,21 +3,21 @@
 -- LootalyzerDB.settings.
 
 local _, LZ = ...
+local L = LZ.L
 
-local WIDTH, HEIGHT = 400, 300
+local WIDTH, HEIGHT = 420, 450
 local PAD = 22
-local OPTION_HEIGHT = 48
+local OPTION_HEIGHT = 48   -- option with a description below
+local LANGUAGE_HEIGHT = 24 -- option without a description
 
 local GOLD = { 1, 0.82, 0 }
 local GREY = { 0.6, 0.6, 0.6 }
 
--- auction = true: needs auction house prices (disabled without them)
+-- auction = true: needs auction house prices (disabled without them); texts are keys (Locale.lua)
 local PRICE_OPTIONS = {
-  { value = "best", label = "Best (default)",
-    text = "The highest price known: vendor or auction house (after the 5% cut).\nWithout auction house prices this is the vendor price." },
-  { value = "auction", label = "Auction house price", auction = true,
-    text = "The last price seen on the auction house (Auctionator scans) after\nthe 5% cut; the vendor price where none is known." },
-  { value = "vendor", label = "Vendor price", text = "What a vendor pays for the item." },
+  { value = "best", label = "OPTION_BEST", text = "OPTION_BEST_TEXT" },
+  { value = "auction", label = "OPTION_AUCTION", text = "OPTION_AUCTION_TEXT", auction = true },
+  { value = "vendor", label = "OPTION_VENDOR", text = "OPTION_VENDOR_TEXT" },
 }
 
 local panel -- created on first use
@@ -33,11 +33,10 @@ local function render()
     local shade = usable and 1 or 0.5
     radio.label:SetTextColor(shade, shade, shade)
   end
-  if hasAuction then
-    panel.priceNote:SetText("Auction house prices come from Auctionator. Scan the auction house there to update them.")
-  else
-    panel.priceNote:SetText("Auctionator is not loaded: only vendor prices are known.")
-  end
+  panel.priceNote:SetText(hasAuction and L.NOTE_AUCTIONATOR or L.NOTE_NO_AUCTIONATOR)
+
+  local language = LZ.chosenLanguage() or "client"
+  for _, radio in ipairs(panel.languageRadios) do radio:SetChecked(radio.option.value == language) end
 end
 
 local function choosePriceSource(value)
@@ -46,12 +45,46 @@ local function choosePriceSource(value)
   LZ.refreshWindow()
 end
 
+local function chooseLanguage(value)
+  LZ.setLanguage(value ~= "client" and value or nil)
+end
+
 local function text(parent, font, color, width)
   local fontString = parent:CreateFontString(nil, "OVERLAY", font)
   fontString:SetJustifyH("LEFT")
   if width then fontString:SetWidth(width) end
   if color then fontString:SetTextColor(color[1], color[2], color[3]) end
   return fontString
+end
+
+-- A radio button with its label (key, format arguments) and an optional description below.
+local function radioButton(y, option, onClick, label, ...)
+  local radio = CreateFrame("CheckButton", nil, panel, "UIRadioButtonTemplate")
+  radio:SetSize(16, 16)
+  radio:SetPoint("TOPLEFT", PAD, y)
+  radio:SetHitRectInsets(0, -(WIDTH - 2 * PAD - 24), 0, 0) -- the label is clickable too
+  radio.option = option
+  radio.label = text(panel, "GameFontHighlight")
+  radio.label:SetPoint("LEFT", radio, "RIGHT", 6, 0)
+  LZ.setText(radio.label, label, ...)
+  if option.text then
+    local description = text(panel, "GameFontHighlightSmall", GREY, WIDTH - 2 * PAD - 22)
+    description:SetPoint("TOPLEFT", PAD + 22, y - 18)
+    LZ.setText(description, option.text)
+  end
+  radio:SetScript("OnClick", function() onClick(option.value) end)
+  return radio
+end
+
+-- A section heading with an introduction; returns the y of the first option.
+local function section(y, heading, intro, introLines)
+  local title = text(panel, "GameFontNormal", GOLD)
+  title:SetPoint("TOPLEFT", PAD, y)
+  LZ.setText(title, heading)
+  local line = text(panel, "GameFontHighlightSmall", nil, WIDTH - 2 * PAD)
+  line:SetPoint("TOPLEFT", PAD, y - 20)
+  LZ.setText(line, intro)
+  return y - 24 - introLines * 14
 end
 
 local function createPanel()
@@ -79,39 +112,36 @@ local function createPanel()
 
   local title = text(panel, "GameFontNormalLarge")
   title:SetPoint("TOP", 0, -18)
-  title:SetText("Lootalyzer Settings")
+  LZ.setText(title, "SETTINGS_TITLE")
 
   local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
   close:SetPoint("TOPRIGHT", -6, -6)
 
   -- item value
-  local heading = text(panel, "GameFontNormal", GOLD)
-  heading:SetPoint("TOPLEFT", PAD, -52)
-  heading:SetText("Item value")
-  local intro = text(panel, "GameFontHighlightSmall", nil, WIDTH - 2 * PAD)
-  intro:SetPoint("TOPLEFT", PAD, -72)
-  intro:SetText("How looted items are valued in totals, per hour values and tables.")
-
+  local y = section(-52, "ITEM_VALUE", "ITEM_VALUE_INTRO", 1)
   panel.radios = {}
   for i, option in ipairs(PRICE_OPTIONS) do
-    local y = -96 - (i - 1) * OPTION_HEIGHT
-    local radio = CreateFrame("CheckButton", nil, panel, "UIRadioButtonTemplate")
-    radio:SetSize(16, 16)
-    radio:SetPoint("TOPLEFT", PAD, y)
-    radio:SetHitRectInsets(0, -(WIDTH - 2 * PAD - 24), 0, 0) -- the label is clickable too
-    radio.option = option
-    radio.label = text(panel, "GameFontHighlight")
-    radio.label:SetPoint("LEFT", radio, "RIGHT", 6, 0)
-    radio.label:SetText(option.label)
-    local description = text(panel, "GameFontHighlightSmall", GREY, WIDTH - 2 * PAD - 22)
-    description:SetPoint("TOPLEFT", PAD + 22, y - 18)
-    description:SetText(option.text)
-    radio:SetScript("OnClick", function() choosePriceSource(option.value) end)
-    panel.radios[i] = radio
+    panel.radios[i] = radioButton(y, option, choosePriceSource, option.label)
+    y = y - OPTION_HEIGHT
   end
-
   panel.priceNote = text(panel, "GameFontDisableSmall", nil, WIDTH - 2 * PAD)
-  panel.priceNote:SetPoint("TOPLEFT", PAD, -96 - #PRICE_OPTIONS * OPTION_HEIGHT - 6)
+  panel.priceNote:SetPoint("TOPLEFT", PAD, y - 6)
+
+  -- language: the game client's (default) or one Lootalyzer knows
+  y = section(y - 50, "LANGUAGE", "LANGUAGE_INTRO", 2)
+  panel.languageRadios = {
+    radioButton(y, { value = "client" }, chooseLanguage, "LANGUAGE_CLIENT", L["LANGUAGE_" .. LZ.clientLanguage()]),
+  }
+  for _, language in ipairs(LZ.LANGUAGES) do
+    y = y - LANGUAGE_HEIGHT
+    panel.languageRadios[#panel.languageRadios + 1] =
+      radioButton(y, { value = language }, chooseLanguage, "LANGUAGE_" .. language)
+  end
+end
+
+-- Draws the settings again if they are open (the language may have changed).
+function LZ.refreshSettings()
+  if panel and panel:IsShown() then render() end
 end
 
 -- Opens the settings window with the current state (Auctionator may have been loaded or updated since).

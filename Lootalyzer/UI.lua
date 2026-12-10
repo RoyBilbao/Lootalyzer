@@ -7,6 +7,7 @@
 -- loading are filled in when GET_ITEM_INFO_RECEIVED arrives.
 
 local _, LZ = ...
+local L = LZ.L
 
 local WIDTH, HEIGHT = 850, 590
 local PAD = 18
@@ -19,10 +20,6 @@ local GOLD = { 1, 0.82, 0 }
 local GREY = { 0.6, 0.6, 0.6 }
 local GREEN = { 0.36, 0.77, 0.48 }
 
-local KIND_NAMES = {
-  mob = "Loot", skin = "Skinning", mine = "Mining", herb = "Herbalism", fish = "Fishing",
-  pickpocket = "Pick Pocket", open = "Opening", object = "Object", item = "Item", other = "Other",
-}
 
 local frame          -- main window (created on first use)
 local view = "list"  -- "list" or "detail"
@@ -43,20 +40,20 @@ end
 local function itemText(itemId)
   local info = LZ.itemInfo(itemId)
   local icon = info.icon and ("|T%s:14:14:0:0|t "):format(info.icon) or ""
-  if not info.known then return icon .. ("|cff999999Item %d|r"):format(itemId) end
+  if not info.known then return icon .. "|cff999999" .. L.ITEM_ID:format(itemId) .. "|r" end
   return icon .. qualityColor(info.quality) .. info.name .. "|r"
 end
 
-local function kindName(kind) return KIND_NAMES[kind] or kind end
+local function kindName(kind) return L["KIND_" .. kind:upper()] end
 
 local function mobName(row)
-  return ("%s (%s)"):format(row.name or ("NPC " .. row.npcId), LZ.formatLevel(row.level))
+  return ("%s (%s)"):format(row.name or L.NPC:format(row.npcId), LZ.formatLevel(row.level))
 end
 
 local function zoneName(session, mapId)
   local name = mapId and session.zones and session.zones[mapId]
   if type(name) == "string" then return name end
-  return (mapId and mapId > 0) and ("Map " .. mapId) or "unknown zone"
+  return (mapId and mapId > 0) and L.MAP:format(mapId) or L.UNKNOWN_ZONE
 end
 
 -- "Mining: Iron Deposit", "Fishing: Riverglades", "Item: Small Barnacled Clam"; objects whose name was
@@ -66,7 +63,7 @@ local function sourceName(row, session)
   if row.kind == "fish" then return kind .. ": " .. zoneName(session, row.mapId) end
   if row.sourceId == 0 then return kind end
   if row.kind == "item" then return kind .. ": " .. itemText(row.sourceId) end
-  return kind .. ": " .. (LZ.objectName(row.sourceId) or ("Object " .. row.sourceId))
+  return kind .. ": " .. (LZ.objectName(row.sourceId) or L.OBJECT:format(row.sourceId))
 end
 
 
@@ -201,7 +198,8 @@ local LIST_COLUMNS = {
   { 4, 30, "RIGHT" }, { 44, 120 }, { 170, 100 }, { 276, 150 }, { 432, 60, "RIGHT" }, { 498, 100, "RIGHT" },
   { 604, 90, "RIGHT" }, { 700, 80, "RIGHT" },
 }
-local LIST_TITLES = { "#", "Started", "Character", "Zone", "Active", "Total value", "Per hour", "XP/h" }
+local LIST_TITLES = { "", "COL_STARTED", "COL_CHARACTER", "COL_ZONE", "COL_ACTIVE", "COL_TOTAL_VALUE", "COL_PER_HOUR",
+  "COL_XP_HOUR" } -- text keys (Locale.lua); the first column is "#"
 
 local function makeHeader(parent, columns, titles)
   local header = CreateFrame("Frame", nil, parent)
@@ -211,7 +209,7 @@ local function makeHeader(parent, columns, titles)
     text:SetPoint("LEFT", header, "LEFT", column[1], 0)
     text:SetWidth(column[2])
     text:SetJustifyH(column[3] or "LEFT")
-    text:SetText(titles[i])
+    if titles[i] == "" then text:SetText("#") else LZ.setText(text, titles[i]) end
   end
   return header
 end
@@ -223,7 +221,7 @@ local function listTexts(index, session, summary)
   local zone = summary.zones[1] or "?"
   if #summary.zones > 1 then zone = zone .. (" +%d"):format(#summary.zones - 1) end
   local started = sessionDate(session)
-  if summary.running then started = started .. " |cff5cc47a(running)|r" end
+  if summary.running then started = started .. (" |cff5cc47a(%s)|r"):format(L.RUNNING) end
   return {
     tostring(index), started, session.character or "?", zone, LZ.formatDuration(summary.seconds),
     money(t.total), money(t.totalPerHour), t.xpPerHour and LZ.formatNumber(t.xpPerHour) or "-",
@@ -237,7 +235,7 @@ local function renderList()
   local sessions = LZ.db.sessions
   if #sessions == 0 then
     canvas:space(8)
-    canvas:note("No sessions recorded yet. /lz start begins one.")
+    canvas:note(L.NO_SESSIONS)
     canvas:finish()
     return
   end
@@ -279,29 +277,29 @@ local function itemTooltip(itemId)
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("Lootalyzer", 1, 0.82, 0)
     local vendor = LZ.vendorPrice(itemId)
-    GameTooltip:AddLine("Vendor: " .. (vendor and LZ.formatMoney(vendor) .. " each" or "no price"), 1, 1, 1)
+    GameTooltip:AddLine(L.VENDOR_PRICE:format(vendor and L.EACH:format(LZ.formatMoney(vendor)) or L.NO_PRICE), 1, 1, 1)
     if LZ.hasAuctionPrices() then
       local auction, age = LZ.auctionPrice(itemId)
-      local text = auction and LZ.formatMoney(auction) .. " each" or "no price"
+      local text = auction and L.EACH:format(LZ.formatMoney(auction)) or L.NO_PRICE
       if auction then
         if not age then
-          text = text .. " (older than 3 weeks)"
+          text = text .. " " .. L.AGE_OLD
         elseif age == 0 then
-          text = text .. " (today)"
+          text = text .. " " .. L.AGE_TODAY
         else
-          text = text .. (" (%d days old)"):format(age)
+          text = text .. " " .. L.AGE_DAYS:format(age)
         end
       end
-      GameTooltip:AddLine("Auction house: " .. text, 1, 1, 1)
+      GameTooltip:AddLine(L.AUCTION_PRICE:format(text), 1, 1, 1)
     end
     local value, source = LZ.itemValue(itemId)
     if value then
-      local from = source == "auction" and "auction house, after the 5% cut" or LZ.priceSourceName(source)
-      GameTooltip:AddLine(("Counted: %s (%s)"):format(LZ.formatMoney(value), from), 0.36, 0.77, 0.48)
+      local from = source == "auction" and L.AFTER_CUT or LZ.priceSourceName(source)
+      GameTooltip:AddLine(L.COUNTED:format(LZ.formatMoney(value), from), 0.36, 0.77, 0.48)
     elseif source == "pending" then
-      GameTooltip:AddLine("Still loading: counted once the item is known", 0.6, 0.6, 0.6)
+      GameTooltip:AddLine(L.STILL_LOADING, 0.6, 0.6, 0.6)
     else
-      GameTooltip:AddLine("Counted as 0", 0.6, 0.6, 0.6)
+      GameTooltip:AddLine(L.COUNTED_ZERO, 0.6, 0.6, 0.6)
     end
     GameTooltip:Show()
   end
@@ -325,25 +323,25 @@ end
 
 -- tooltip of a gathering or other source
 local function sourceTooltip(row, session, hasDrops)
-  local click = hasDrops and "Click to show the items" or nil
+  local click = hasDrops and L.CLICK_ITEMS or nil
   if row.kind == "fish" then
-    return textTooltip(sourceName(row, session), "Looted: catches", click)
+    return textTooltip(sourceName(row, session), L.LOOTED_CATCHES, click)
   end
   if row.kind == "item" then
     if row.sourceId == 0 then
-      return textTooltip(sourceName(row, session), "Which item was opened is not known", "Looted: opened", click)
+      return textTooltip(sourceName(row, session), L.ITEM_UNKNOWN, L.LOOTED_OPENED, click)
     end
     return function(widget)
       GameTooltip:SetOwner(widget, "ANCHOR_RIGHT")
       GameTooltip:SetHyperlink("item:" .. row.sourceId)
       GameTooltip:AddLine(" ")
-      GameTooltip:AddLine("Looted: opened", 1, 1, 1)
+      GameTooltip:AddLine(L.LOOTED_OPENED, 1, 1, 1)
       if click then GameTooltip:AddLine(click, 1, 1, 1) end
       GameTooltip:Show()
     end
   end
-  local id = row.sourceId > 0 and ("Object ID " .. row.sourceId) or nil
-  return textTooltip(sourceName(row, session), id, "Nodes: different sources; Looted: all loot windows", click)
+  local id = row.sourceId > 0 and L.OBJECT_ID:format(row.sourceId) or nil
+  return textTooltip(sourceName(row, session), id, L.NODES_HELP, click)
 end
 
 local renderDetail
@@ -374,25 +372,25 @@ local function renderDetailTop(session, summary)
   local sessions = LZ.db.sessions
   local t = summary.totals
   local title = ("#%d  %s  %s"):format(detailIndex, sessionDate(session), session.character or "?")
-  if summary.running then title = title .. "  |cff5cc47a(running)|r" end
+  if summary.running then title = title .. ("  |cff5cc47a(%s)|r"):format(L.RUNNING) end
   frame.detailTitle:SetText(title)
-  local zones = #summary.zones > 0 and table.concat(summary.zones, ", ") or "unknown zone"
+  local zones = #summary.zones > 0 and table.concat(summary.zones, ", ") or L.UNKNOWN_ZONE
   local levelNow = summary.running and levelProgress(UnitLevel("player"), UnitXP("player"), UnitXPMax("player"))
     or levelProgress(session.levelStop, session.xpStop, session.xpMaxStop)
-  frame.detailSub:SetText(("%s  ·  %s active  ·  level %s -> %s"):format(zones, LZ.formatDuration(summary.seconds),
+  frame.detailSub:SetText(L.DETAIL_SUB:format(zones, LZ.formatDuration(summary.seconds),
     levelProgress(session.level, session.xp, session.xpMax), levelNow))
   if detailIndex > 1 then frame.prevButton:Enable() else frame.prevButton:Disable() end
   if detailIndex < #sessions then frame.nextButton:Enable() else frame.nextButton:Disable() end
 
   -- tiles
   local tiles = frame.tiles
-  setTile(tiles[1], money(t.total), "gold + items + quests")
-  setTile(tiles[2], money(t.totalPerHour), "total per hour")
-  setTile(tiles[3], money(t.copper), t.questCopper > 0 and ("+ %s quests"):format(LZ.formatMoney(t.questCopper))
-    or "looted")
-  setTile(tiles[4], money(t.itemValue), ("%s items (%s)"):format(LZ.formatNumber(t.items), LZ.priceSourceName()))
-  setTile(tiles[5], LZ.formatNumber(t.xp), t.xpPerHour and (LZ.formatNumber(t.xpPerHour) .. " per hour") or "")
-  setTile(tiles[6], LZ.formatNumber(t.kills), ("%d own killing blows"):format(t.ownKills))
+  setTile(tiles[1], money(t.total), L.TILE_TOTAL_SUB)
+  setTile(tiles[2], money(t.totalPerHour), L.TILE_PER_HOUR_SUB)
+  setTile(tiles[3], money(t.copper), t.questCopper > 0 and L.TILE_GOLD_QUESTS:format(LZ.formatMoney(t.questCopper))
+    or L.TILE_GOLD_LOOTED)
+  setTile(tiles[4], money(t.itemValue), L.TILE_ITEMS_SUB:format(LZ.formatNumber(t.items), LZ.priceSourceName()))
+  setTile(tiles[5], LZ.formatNumber(t.xp), t.xpPerHour and L.PER_HOUR_VALUE:format(LZ.formatNumber(t.xpPerHour)) or "")
+  setTile(tiles[6], LZ.formatNumber(t.kills), L.TILE_KILLS_SUB:format(t.ownKills))
 end
 
 renderDetail = function()
@@ -410,9 +408,10 @@ renderDetail = function()
   canvas:reset()
 
   -- mobs
-  canvas:heading(("Mobs (%d)"):format(#summary.mobs))
+  canvas:heading(L.HEADING_MOBS:format(#summary.mobs))
   if #summary.mobs > 0 then
-    canvas:add(MOB_COLUMNS, { "Mob (level)", "Kills", "Own", "Looted", "Skinned", "XP/kill", "Gold", "Items" },
+    canvas:add(MOB_COLUMNS, { L.COL_MOB, L.COL_KILLS, L.COL_OWN, L.COL_LOOTED, L.COL_SKINNED, L.COL_XP_KILL, L.COL_GOLD,
+      L.COL_ITEMS },
       { font = "GameFontNormalSmall", color = GOLD })
   end
   for n, row in ipairs(summary.mobs) do
@@ -425,18 +424,18 @@ renderDetail = function()
     }, {
       stripe = n % 2 == 0,
       onClick = hasDrops and function() toggle(row.key) end or nil,
-      onEnter = textTooltip(row.name or "Unknown mob",
-        ("NPC ID %d, level %s"):format(row.npcId, LZ.formatLevel(row.level)),
-        row.skinsForeign > 0 and ("%d skinned from other players' kills"):format(row.skinsForeign) or nil,
-        hasDrops and "Click to show the drops" or nil),
+      onEnter = textTooltip(row.name or L.UNKNOWN_MOB,
+        L.MOB_ID:format(row.npcId, LZ.formatLevel(row.level)),
+        row.skinsForeign > 0 and L.SKINNED_FOREIGN:format(row.skinsForeign) or nil,
+        hasDrops and L.CLICK_DROPS or nil),
     })
     if open then addDrops(canvas, row.drops) end
   end
 
   -- gathering and other sources
   if #summary.nodes > 0 then
-    canvas:heading(("Gathering and other sources (%d)"):format(#summary.nodes))
-    canvas:add(NODE_COLUMNS, { "Source", "Nodes", "Looted", "Items", "Gold", "Value" },
+    canvas:heading(L.HEADING_SOURCES:format(#summary.nodes))
+    canvas:add(NODE_COLUMNS, { L.COL_SOURCE, L.COL_NODES, L.COL_LOOTED, L.COL_ITEMS, L.COL_GOLD, L.COL_VALUE },
       { font = "GameFontNormalSmall", color = GOLD })
     for n, row in ipairs(summary.nodes) do
       local open = expanded[row.key]
@@ -457,9 +456,10 @@ renderDetail = function()
   end
 
   -- items
-  canvas:heading(("Items (%d)"):format(#summary.items))
+  canvas:heading(L.HEADING_ITEMS:format(#summary.items))
   if #summary.items > 0 then
-    canvas:add(ITEM_COLUMNS, { "Item", "Count", "Each", "Value", "From" }, { font = "GameFontNormalSmall", color = GOLD })
+    canvas:add(ITEM_COLUMNS, { L.COL_ITEM, L.COL_COUNT, L.COL_EACH, L.COL_VALUE, L.COL_FROM },
+      { font = "GameFontNormalSmall", color = GOLD })
   end
   for n, row in ipairs(summary.items) do
     local from = {}
@@ -471,16 +471,16 @@ renderDetail = function()
 
   -- notes
   canvas:space(8)
-  if t.pendingItems > 0 then canvas:note(("%d items are still loading; their value follows."):format(t.pendingItems)) end
+  if t.pendingItems > 0 then canvas:note(L.NOTE_PENDING:format(t.pendingItems)) end
   if t.unpricedItems > 0 then
-    canvas:note(("%d items have no price and count as 0."):format(t.unpricedItems))
+    canvas:note(L.NOTE_UNPRICED:format(t.unpricedItems))
   end
-  if t.quests > 0 then canvas:note(("%d quests turned in."):format(t.quests)) end
+  if t.quests > 0 then canvas:note(L.NOTE_QUESTS:format(t.quests)) end
   local reports = {}
   for _, by in ipairs({ "self", "pet", "group", "died", "seen", "xp", "loot" }) do
-    if summary.killsBy[by] then reports[#reports + 1] = ("%s %d"):format(by, summary.killsBy[by]) end
+    if summary.killsBy[by] then reports[#reports + 1] = ("%s %d"):format(L["BY_" .. by:upper()], summary.killsBy[by]) end
   end
-  if #reports > 0 then canvas:note("Kills by best report: " .. table.concat(reports, ", ")) end
+  if #reports > 0 then canvas:note(L.NOTE_REPORTS:format(table.concat(reports, ", "))) end
   canvas:finish()
 end
 
@@ -499,7 +499,7 @@ function LZ.cogButton(parent, title)
   button:SetScript("OnEnter", function(self)
     icon:SetAlpha(1)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-    GameTooltip:AddLine("Settings", 1, 0.82, 0)
+    GameTooltip:AddLine(L.SETTINGS, 1, 0.82, 0)
     GameTooltip:Show()
   end)
   button:SetScript("OnLeave", function()
@@ -540,7 +540,7 @@ local function makeTile(parent, index, label)
   end
   local title = tile:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   title:SetPoint("TOPLEFT", 8, -6)
-  title:SetText(label)
+  LZ.setText(title, label)
   tile.value = tile:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   tile.value:SetPoint("TOPLEFT", 8, -22)
   tile.value:SetWidth(width - 12)
@@ -563,13 +563,13 @@ local function renderBar()
   if session then
     local summary = summaryOf(session)
     local t = summary.totals
-    frame.sessionButton:SetText("Stop session")
-    frame.statusText:SetText(("|cff5cc47a#%d running|r   %s   %s   %s per hour"):format(runningIndex(),
-      LZ.formatClock(summary.seconds), money(t.total), money(t.totalPerHour)))
+    frame.sessionButton:SetText(L.STOP_SESSION)
+    frame.statusText:SetText(("|cff5cc47a%s|r   %s   %s   %s"):format(L.STATUS_RUNNING:format(runningIndex()),
+      LZ.formatClock(summary.seconds), money(t.total), L.PER_HOUR_VALUE:format(money(t.totalPerHour))))
     frame.status:EnableMouse(true)
   else
-    frame.sessionButton:SetText("Start session")
-    frame.statusText:SetText("|cff7f7f7fNo session running|r")
+    frame.sessionButton:SetText(L.START_SESSION)
+    frame.statusText:SetText("|cff7f7f7f" .. L.NO_SESSION_RUNNING .. "|r")
     frame.status:EnableMouse(false)
   end
 end
@@ -606,7 +606,7 @@ local function createBar(parent)
   end)
   status:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-    GameTooltip:AddLine("Click to show the running session", 1, 1, 1)
+    GameTooltip:AddLine(L.STATUS_TOOLTIP, 1, 1, 1)
     GameTooltip:Show()
   end)
   status:SetScript("OnLeave", hideTooltip)
@@ -702,7 +702,7 @@ local function createWindow()
   local back = CreateFrame("Button", nil, detail, "UIPanelButtonTemplate")
   back:SetSize(96, 24)
   back:SetPoint("TOPLEFT", 0, 0)
-  back:SetText("Sessions")
+  LZ.setText(back, "SESSIONS")
   back:SetScript("OnClick", function() LZ.showList() end)
   frame.backButton = back
 
@@ -719,7 +719,7 @@ local function createWindow()
   frame.detailSub:SetPoint("TOPLEFT", 0, -34)
 
   frame.tiles = {}
-  for i, label in ipairs({ "Total", "Per hour", "Gold", "Items", "XP", "Kills" }) do
+  for i, label in ipairs({ "TILE_TOTAL", "TILE_PER_HOUR", "TILE_GOLD", "TILE_ITEMS", "TILE_XP", "TILE_KILLS" }) do
     frame.tiles[i] = makeTile(detail, i, label)
   end
 
@@ -841,9 +841,9 @@ local function createMinimapButton()
   button:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     GameTooltip:AddLine("Lootalyzer", 1, 0.82, 0)
-    GameTooltip:AddLine("Click: show sessions", 1, 1, 1)
-    GameTooltip:AddLine("Right-click: settings", 1, 1, 1)
-    GameTooltip:AddLine("Drag: move this button", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine(L.MINIMAP_CLICK, 1, 1, 1)
+    GameTooltip:AddLine(L.MINIMAP_RIGHT, 1, 1, 1)
+    GameTooltip:AddLine(L.MINIMAP_DRAG, 0.8, 0.8, 0.8)
     GameTooltip:Show()
   end)
   button:SetScript("OnLeave", hideTooltip)

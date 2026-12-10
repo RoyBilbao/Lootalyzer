@@ -6,6 +6,7 @@
 ## SavedVariables: LootalyzerDB
 ## OptionalDeps: Auctionator
 
+Locale.lua
 Core.lua
 Tracker.lua
 Summary.lua

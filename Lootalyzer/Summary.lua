@@ -8,6 +8,7 @@
 -- reported as unpriced.
 
 local _, LZ = ...
+local L = LZ.L
 
 local CREATURE_KINDS = { mob = true, skin = true, pickpocket = true }
 local OWN_BY = { self = true, pet = true }
@@ -41,7 +42,7 @@ end
 -- only vendor prices exist ("best" is then the vendor price); the chosen setting is kept for when it is
 -- loaded again.
 
-local PRICE_SOURCE_NAMES = { vendor = "vendor", auction = "auction house", best = "best price" }
+local PRICE_SOURCES = { vendor = true, auction = true, best = true }
 local CALLER_ID = "Lootalyzer" -- Auctionator's API wants the name of the calling addon
 local AUCTION_CUT = 0.05
 
@@ -71,7 +72,7 @@ end
 -- The price source chosen in the settings (also when Auctionator is missing); "best" if none was chosen.
 function LZ.chosenPriceSource()
   local source = LZ.db and LZ.db.settings and LZ.db.settings.priceSource
-  if PRICE_SOURCE_NAMES[source] then return source end
+  if PRICE_SOURCES[source] then return source end
   return "best"
 end
 
@@ -82,7 +83,7 @@ function LZ.priceSource()
   return source
 end
 
-function LZ.priceSourceName(source) return PRICE_SOURCE_NAMES[source or LZ.priceSource()] end
+function LZ.priceSourceName(source) return L["PRICE_" .. (source or LZ.priceSource()):upper()] end
 
 -- What selling one item on the auction house brings (after the cut); nil if no price is known.
 function LZ.auctionValue(itemId)
@@ -315,7 +316,7 @@ end
 local function zoneNames(session)
   local names = {}
   for mapId, name in pairs(session.zones or {}) do
-    names[#names + 1] = type(name) == "string" and name or ("Map " .. tostring(mapId))
+    names[#names + 1] = type(name) == "string" and name or L.MAP:format(tonumber(mapId) or 0)
   end
   table.sort(names)
   return names
@@ -438,7 +439,7 @@ function LZ.formatMoney(copper)
   local parts = {}
   if g > 0 then parts[#parts + 1] = ("|cffffd70a%dg|r"):format(g) end
   if s > 0 then parts[#parts + 1] = ("|cffc7c7cf%ds|r"):format(s) end
-  if c > 0 or #parts == 0 then parts[#parts + 1] = ("|cffeda55f%dc|r"):format(c) end
+  if c > 0 or #parts == 0 then parts[#parts + 1] = ("|cffeda55f%d%s|r"):format(c, L.COPPER_SYMBOL) end
   return (negative and "-" or "") .. table.concat(parts, " ")
 end
 

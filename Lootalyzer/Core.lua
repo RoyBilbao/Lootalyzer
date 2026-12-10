@@ -6,7 +6,8 @@
 --   npcNames     names of every creature seen, by language: npcNames[locale][npcId]; names kills that
 --                were reported by GUID only (see "Names" below)
 --   objectNames  names of gathering nodes, chests and other objects, by language: objectNames[locale][id]
---   settings     options of the settings window: priceSource = best (default), auction, vendor
+--   settings     options of the settings window: priceSource = best (default), auction, vendor;
+--                language = enUS, deDE (nil = the game client's; see Locale.lua)
 --
 -- Events are stored as compact strings in session.log (one line each, read by the evaluation):
 --   K|t|npcId|level|mapId|by|sources                   kill (level 0 = unknown, -1 = "??"); by = best report:
@@ -28,6 +29,7 @@
 -- WoW writes the file to disk only on /reload or logout.
 
 local ADDON_NAME, LZ = ...
+local L = LZ.L
 
 LZ.DB_VERSION = 1
 
@@ -66,7 +68,7 @@ local function recordError(where, err)
   local key = where .. message
   if not printedErrors[key] then
     printedErrors[key] = true
-    print(("|cfff07a70Error in %s:|r %s (saved; /lz errors)"):format(where, message))
+    print(L.ERROR_IN:format(where, message))
   end
 end
 
@@ -134,12 +136,14 @@ local function learnName(store, id, name)
   store[locale][id] = name
 end
 
--- A name in the client's language if known, else in another language that has it (alphabetical, so
--- the choice is stable); nil if never seen.
+-- A name in the client's language if known, else in the language chosen in the settings, else in
+-- another language that has it (alphabetical, so the choice is stable); nil if never seen.
 local function knownName(store, id)
   if type(store) ~= "table" or not id then return nil end
   local own = store[GetLocale()]
   if own and own[id] then return own[id] end
+  local chosen = store[LZ.language()]
+  if chosen and chosen[id] then return chosen[id] end
   local locales = {}
   for locale, names in pairs(store) do
     if names[id] then locales[#locales + 1] = locale end
@@ -288,10 +292,10 @@ end
 
 local function summary(session, index)
   local t = session.totals
-  local state = session.stopped and "" or " |cff5cc47a(running)|r"
+  local state = session.stopped and "" or (" |cff5cc47a(%s)|r"):format(L.RUNNING)
   print(("#%d %s %s, %s%s"):format(index, date("%Y-%m-%d %H:%M", session.started), session.character,
     duration(sessionSeconds(session)), state))
-  print(("  %d kills (%d own killing blows), %d loot windows, %d items, %s looted"):format(t.kills, t.killsOwn or 0,
+  print(L.SUM_KILLS:format(t.kills, t.killsOwn or 0,
     t.loots, t.items, money(t.money)))
   local running = not session.stopped and session == LZ.session
   local levelNow = running and UnitLevel("player") or session.levelStop
@@ -299,17 +303,17 @@ local function summary(session, index)
   local xpMaxNow = running and UnitXPMax("player") or session.xpMaxStop
   local seconds = sessionSeconds(session)
   local perHour = seconds > 0 and math.floor((t.xp or 0) * 3600 / seconds) or 0
-  print(("  XP: +%d (%d/h), level %s -> %s"):format(t.xp or 0, perHour,
+  print(L.SUM_XP:format(t.xp or 0, perHour,
     levelText(session.level, session.xp, session.xpMax), levelText(levelNow, xpNow, xpMaxNow)))
-  print(("  XP from mobs %d, quests %d, other %d"):format(t.xpMob or 0, t.xpQuest or 0, t.xpOther or 0))
+  print(L.SUM_XP_FROM:format(t.xpMob or 0, t.xpQuest or 0, t.xpOther or 0))
   if (t.quests or 0) > 0 then
-    print(("  %d quests turned in, %s reward"):format(t.quests, money(t.questMoney or 0)))
+    print(L.SUM_QUESTS:format(t.quests, money(t.questMoney or 0)))
   end
   local kinds = {}
   for kind, count in pairs(t.kinds) do
-    if kind ~= "mob" then kinds[#kinds + 1] = kind .. " " .. count end
+    if kind ~= "mob" then kinds[#kinds + 1] = L["KIND_" .. kind:upper()] .. " " .. count end
   end
-  if #kinds > 0 then print("  Gathering/other: " .. table.concat(kinds, ", ")) end
+  if #kinds > 0 then print(L.SUM_GATHERING:format(table.concat(kinds, ", "))) end
 end
 
 local function indexOf(session)
@@ -323,14 +327,14 @@ LZ.indexOf = indexOf
 
 local function start()
   if LZ.session then
-    print("A session is already running (/lz stop ends it).")
+    print(L.ALREADY_RUNNING)
     return
   end
   local session = newSession()
   table.insert(LZ.db.sessions, session)
   resume(session)
   currentMap()
-  print(("Session #%d started."):format(#LZ.db.sessions))
+  print(L.STARTED:format(#LZ.db.sessions))
   sessionsChanged()
 end
 LZ.startSession = start
@@ -338,7 +342,7 @@ LZ.startSession = start
 local function stop()
   local session = LZ.session
   if not session then
-    print("No session running (/lz start).")
+    print(L.NOT_RUNNING)
     return
   end
   session.activeSeconds = LZ.now()
@@ -350,7 +354,7 @@ local function stop()
   LZ.stopTracking()
   LZ.session = nil
   summary(session, indexOf(session))
-  print("Session stopped. /reload writes it to disk.")
+  print(L.STOPPED)
   sessionsChanged()
 end
 LZ.stopSession = stop
@@ -358,11 +362,11 @@ LZ.stopSession = stop
 local function list()
   local sessions = LZ.db.sessions
   if #sessions == 0 then
-    print("No sessions recorded yet (/lz start).")
+    print(L.NO_SESSIONS_CHAT)
     return
   end
   for i = math.max(1, #sessions - 9), #sessions do summary(sessions[i], i) end
-  if #sessions > 10 then print(("(%d older sessions not shown)"):format(#sessions - 10)) end
+  if #sessions > 10 then print(L.OLDER_NOT_SHOWN:format(#sessions - 10)) end
 end
 
 -- Mobs of the running or last session by name + level: kills and loot windows per kind.
@@ -371,7 +375,7 @@ local function showMobs(argument)
   local index = tonumber(argument) or #sessions
   local session = sessions[index]
   if not session then
-    print("Usage: /lz mobs [number] (see /lz list)")
+    print(L.USAGE_MOBS)
     return
   end
   local rows = {}
@@ -381,20 +385,20 @@ local function showMobs(argument)
     if ka ~= kb then return ka > kb end
     return (a.name or "") < (b.name or "")
   end)
-  print(("Mobs of session #%d (%d entries):"):format(index, #rows))
+  print(L.MOBS_OF:format(index, #rows))
   for _, entry in ipairs(rows) do
     local level = entry.level == -1 and "??" or (entry.level == 0 and "?" or tostring(entry.level))
-    local parts = { ("%d kills"):format(entry.kills) }
-    if entry.own then parts[#parts + 1] = ("%d own blows"):format(entry.own) end
+    local parts = { L.MOBS_KILLS:format(entry.kills) }
+    if entry.own then parts[#parts + 1] = L.MOBS_OWN:format(entry.own) end
     for _, kind in ipairs({ "mob", "skin", "pickpocket" }) do
       if entry[kind] then
-        local text = ("%s %d"):format(kind == "mob" and "looted" or kind, entry[kind])
+        local text = ("%s %d"):format(kind == "mob" and L.MOBS_LOOTED or L["KIND_" .. kind:upper()], entry[kind])
         local foreign = entry[kind .. "Foreign"]
-        if foreign then text = text .. (" (%d foreign kills)"):format(foreign) end
+        if foreign then text = text .. L.MOBS_FOREIGN:format(foreign) end
         parts[#parts + 1] = text
       end
     end
-    print(("  %s (%s): %s"):format(entry.name or ("NPC " .. entry.npcId), level, table.concat(parts, ", ")))
+    print(("  %s (%s): %s"):format(entry.name or L.NPC:format(entry.npcId), level, table.concat(parts, ", ")))
   end
 end
 
@@ -402,12 +406,12 @@ local function delete(argument)
   local index = tonumber(argument)
   local session = index and LZ.db.sessions[index]
   if not session then
-    print("Usage: /lz delete <number> (see /lz list)")
+    print(L.USAGE_DELETE)
   elseif session == LZ.session then
-    print("Stop the session first (/lz stop).")
+    print(L.STOP_FIRST)
   else
     table.remove(LZ.db.sessions, index)
-    print(("Session #%d deleted."):format(index))
+    print(L.DELETED:format(index))
     sessionsChanged()
   end
 end
@@ -417,15 +421,15 @@ local function showErrors(argument)
   local errors = LZ.db.errors or {}
   if argument == "clear" then
     LZ.db.errors = {}
-    print("Errors cleared.")
+    print(L.ERRORS_CLEARED)
   elseif #errors == 0 then
-    print("No errors recorded.")
+    print(L.NO_ERRORS)
   else
     for i = math.max(1, #errors - 4), #errors do
       local e = errors[i]
       print(("%s %dx in %s: %s"):format(date("%Y-%m-%d %H:%M", e.last), e.count, e.where, e.message))
     end
-    print("The full stacks are in the SavedVariables (LootalyzerDB.errors) after /reload.")
+    print(L.ERRORS_STACKS)
   end
 end
 
@@ -479,9 +483,9 @@ SlashCmdList.LOOTALYZER = function(msg)
     if LZ.session then
       summary(LZ.session, indexOf(LZ.session))
     else
-      print("No session running.")
+      print(L.NO_SESSION_RUNNING_CHAT)
     end
-    print("Commands: /lz start | stop | show | settings | list | mobs [n] | delete <n> | errors [clear] | apis")
+    print(L.COMMANDS)
   end
 end
 
@@ -489,7 +493,7 @@ end
 
 -- Names the function the client blocked (instead of only Blizzard's generic popup).
 local function reportBlocked(addon, func)
-  if addon == ADDON_NAME then print("|cfff07a70Blocked by the client:|r", tostring(func)) end
+  if addon == ADDON_NAME then print(L.BLOCKED, tostring(func)) end
 end
 LZ.on("ADDON_ACTION_BLOCKED", reportBlocked)
 LZ.on("ADDON_ACTION_FORBIDDEN", reportBlocked)
@@ -504,7 +508,7 @@ LZ.on("PLAYER_LOGIN", function()
   local session = findRunning()
   if session then
     resume(session)
-    print(("Session #%d continues (/lz stop ends it)."):format(indexOf(session)))
+    print(L.CONTINUES:format(indexOf(session)))
   end
 end)
 
