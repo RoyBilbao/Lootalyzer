@@ -402,17 +402,27 @@ local function showMobs(argument)
   end
 end
 
+-- Deletes a stopped session (the running one must be stopped first). Returns true if deleted.
+function LZ.deleteSession(session)
+  local index = session and indexOf(session)
+  if not index then return false end
+  if session == LZ.session then
+    print(L.STOP_FIRST)
+    return false
+  end
+  table.remove(LZ.db.sessions, index)
+  print(L.DELETED:format(index))
+  sessionsChanged()
+  return true
+end
+
 local function delete(argument)
   local index = tonumber(argument)
   local session = index and LZ.db.sessions[index]
   if not session then
     print(L.USAGE_DELETE)
-  elseif session == LZ.session then
-    print(L.STOP_FIRST)
   else
-    table.remove(LZ.db.sessions, index)
-    print(L.DELETED:format(index))
-    sessionsChanged()
+    LZ.deleteSession(session)
   end
 end
 

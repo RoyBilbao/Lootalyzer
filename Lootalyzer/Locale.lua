@@ -23,6 +23,13 @@ STRINGS.enUS = {
   PER_HOUR_VALUE = "%s per hour",
   RUNNING = "running",
 
+  -- deleting
+  DELETE = "Delete",
+  CANCEL = "Cancel",
+  DELETE_TOOLTIP = "Delete this session (asks first)",
+  DELETE_RUNNING = "Stop the session before deleting it",
+  DELETE_CONFIRM = "Delete session %s?\nThis cannot be undone.",
+
   -- list
   SESSIONS = "Sessions",
   NO_SESSIONS = "No sessions recorded yet. /lz start begins one.",
@@ -181,6 +188,12 @@ STRINGS.deDE = {
   STATUS_TOOLTIP = "Klicken: laufende Session anzeigen",
   PER_HOUR_VALUE = "%s pro Stunde",
   RUNNING = "läuft",
+
+  DELETE = "Löschen",
+  CANCEL = "Abbrechen",
+  DELETE_TOOLTIP = "Diese Session löschen (mit Rückfrage)",
+  DELETE_RUNNING = "Die Session vor dem Löschen beenden",
+  DELETE_CONFIRM = "Session %s löschen?\nDas lässt sich nicht rückgängig machen.",
 
   SESSIONS = "Sessions",
   NO_SESSIONS = "Noch keine Sessions aufgezeichnet. /lz start beginnt eine.",

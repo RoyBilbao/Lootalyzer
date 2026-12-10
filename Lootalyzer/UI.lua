@@ -23,7 +23,8 @@ local GREEN = { 0.36, 0.77, 0.48 }
 
 local frame          -- main window (created on first use)
 local view = "list"  -- "list" or "detail"
-local detailIndex    -- session shown on the detail page
+local detailIndex    -- number of the session shown on the detail page
+local detailSession  -- that session (numbers move when an older session is deleted)
 local expanded = {}  -- mob/node keys whose drops are shown
 local live = {}      -- summary of the running session and the log version it was made from
 local runningRow     -- list row of the running session (its times move on every second)
@@ -215,6 +216,7 @@ local function makeHeader(parent, columns, titles)
 end
 
 local showDetail
+local confirmDelete
 
 local function listTexts(index, session, summary)
   local t = summary.totals
@@ -381,6 +383,7 @@ local function renderDetailTop(session, summary)
     levelProgress(session.level, session.xp, session.xpMax), levelNow))
   if detailIndex > 1 then frame.prevButton:Enable() else frame.prevButton:Disable() end
   if detailIndex < #sessions then frame.nextButton:Enable() else frame.nextButton:Disable() end
+  if session == LZ.session then frame.deleteButton:Disable() else frame.deleteButton:Enable() end
 
   -- tiles
   local tiles = frame.tiles
@@ -394,7 +397,8 @@ local function renderDetailTop(session, summary)
 end
 
 renderDetail = function()
-  local session = detailIndex and LZ.db.sessions[detailIndex]
+  detailIndex = detailSession and LZ.indexOf(detailSession)
+  local session = detailIndex and detailSession
   if not session then
     view = "list"
     LZ.refreshWindow()
@@ -508,6 +512,27 @@ function LZ.cogButton(parent, title)
   end)
   button:SetScript("OnClick", function() LZ.toggleSettings() end)
   return button
+end
+
+-- Deleting -------------------------------------------------------------------------
+
+-- Asks before a session is deleted (it cannot be undone); afterwards the list is shown.
+confirmDelete = function(session)
+  local index = session and LZ.indexOf(session)
+  if not index or session == LZ.session then return end
+  StaticPopupDialogs.LOOTALYZER_DELETE_SESSION = {
+    text = L.DELETE_CONFIRM,
+    button1 = L.DELETE,
+    button2 = L.CANCEL,
+    OnAccept = function(_, data)
+      if LZ.deleteSession(data) then LZ.showList() end
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    showAlert = true,
+  }
+  StaticPopup_Show("LOOTALYZER_DELETE_SESSION", ("#%d %s"):format(index, sessionDate(session)), nil, session)
 end
 
 -- Window --------------------------------------------------------------------------
@@ -713,6 +738,21 @@ local function createWindow()
   frame.prevButton:SetPoint("RIGHT", frame.nextButton, "LEFT", -4, 0)
   frame.prevButton:SetScript("OnClick", function() showDetail(detailIndex - 1) end)
 
+  -- delete: asks first, the running session cannot be deleted
+  local delete = CreateFrame("Button", nil, detail, "UIPanelButtonTemplate")
+  delete:SetSize(90, 22)
+  delete:SetPoint("RIGHT", frame.prevButton, "LEFT", -10, 0)
+  LZ.setText(delete, "DELETE")
+  delete:SetScript("OnClick", function() confirmDelete(detailSession) end)
+  delete:SetMotionScriptsWhileDisabled(true)
+  delete:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine(detailSession == LZ.session and L.DELETE_RUNNING or L.DELETE_TOOLTIP, 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  delete:SetScript("OnLeave", hideTooltip)
+  frame.deleteButton = delete
+
   frame.detailTitle = detail:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   frame.detailTitle:SetPoint("TOPLEFT", back, "TOPRIGHT", 12, -5)
   frame.detailSub = detail:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -772,9 +812,10 @@ function LZ.showList()
 end
 
 showDetail = function(index)
-  if not LZ.db.sessions[index] then return end
-  if index ~= detailIndex then expanded = {} end
-  view, detailIndex = "detail", index
+  local session = LZ.db.sessions[index]
+  if not session then return end
+  if session ~= detailSession then expanded = {} end
+  view, detailIndex, detailSession = "detail", index, session
   LZ.refreshWindow()
   frame.detailCanvas.scroll:SetVerticalScroll(0)
 end
