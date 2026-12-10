@@ -20,6 +20,11 @@
 --         someone else killed it (e.g. skinning foreign kills).
 -- Kind:   gathering casts (UNIT_SPELLCAST_SUCCEEDED, matched by spell name so all ranks count) right
 --         before the loot window decide skin/mine/herb/...; IsFishingLoot() marks fishing.
+-- Source: creatures and objects carry their id in the GUID. Items opened from the bags (clams,
+--         lockboxes) do not: their id is found by looking for the item with the loot source's GUID in
+--         the bags, or else taken from the item used from the bags right before.
+-- Names:  object names are learned in the client's language (LZ.learnObjectName): the target name of
+--         the gathering cast (UNIT_SPELLCAST_SENT), or else the world tooltip shown right before.
 -- Values the client hands over as secret (issecretvalue) are ignored.
 
 local _, LZ = ...
@@ -32,6 +37,8 @@ local GATHER_SPELLS = {
   [3365] = "open",       -- Opening (chests, lockboxes on the ground)
 }
 local GATHER_WINDOW = 3   -- seconds between cast and loot window
+local HOVER_WINDOW = 3    -- seconds between a world tooltip (object name) and the loot window
+local USE_WINDOW = 3      -- seconds between using a bag item and its loot window
 local MERGE_WINDOW = 3    -- seconds: reports by name belong to a kill this recent
 local KILL_DELAY = 1      -- seconds until a kill is written (other reports may still come)
 local QUEST_XP_WAIT = 5   -- seconds a turned-in quest waits for its XP update
@@ -46,7 +53,10 @@ local engaged = {}       -- creature GUIDs the player/group was fighting
 local killed = {}        -- creature GUID -> kill record
 local recentKills = {}   -- kill records of the last seconds (for reports by name)
 local looted = {}        -- kind .. source GUID already looted this session
-local lastGather         -- { kind, at }
+local lastGather         -- { kind, at, target }: last gathering cast (target = object name)
+local castTarget         -- { kind, name }: target name of the gathering cast being sent
+local lastHover          -- { name, at }: last world tooltip (an object under the cursor)
+local lastUsedItem       -- { itemId, at }: last item used from the bags
 local loot               -- current loot window
 local waiting            -- closed loot window waiting for its money (see onLootClosed)
 local finishWaiting      -- function, defined with onLootClosed
@@ -130,6 +140,36 @@ local function isCreature(guid)
   return type(guid) == "string" and (guid:sub(1, 9) == "Creature-" or guid:sub(1, 8) == "Vehicle-")
 end
 
+local function isItem(guid)
+  guid = plain(guid)
+  return type(guid) == "string" and guid:sub(1, 5) == "Item-"
+end
+
+-- Item id of the bag item with this GUID; nil if the client cannot tell.
+local function bagItemId(guid)
+  if not (C_Item and C_Item.GetItemGUID and C_Item.GetItemID and ItemLocation and ItemLocation.CreateFromBagAndSlot) then
+    return nil
+  end
+  local numSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+  if not numSlots then return nil end
+  for bag = 0, NUM_BAG_SLOTS or 4 do
+    for slot = 1, numSlots(bag) or 0 do
+      local location = ItemLocation:CreateFromBagAndSlot(bag, slot)
+      if (not C_Item.DoesItemExist or C_Item.DoesItemExist(location)) and C_Item.GetItemGUID(location) == guid then
+        return C_Item.GetItemID(location)
+      end
+    end
+  end
+end
+
+-- Item id of an opened bag item (clam, lockbox): by its GUID, else the item used right before.
+local function openedItemId(guid)
+  local ok, itemId = pcall(bagItemId, guid)
+  itemId = ok and plain(itemId) or nil
+  if type(itemId) == "number" then return itemId end
+  if lastUsedItem and GetTime() - lastUsedItem.at <= USE_WINDOW then return lastUsedItem.itemId end
+end
+
 -- Mob name and level -----------------------------------------------------------
 --
 -- No event names a mob's level, so name and level come from unit tokens: remembered whenever a
@@ -138,17 +178,8 @@ end
 -- Names are also learned account-wide (LootalyzerDB.npcNames): a kill reported by GUID only still
 -- gets its name, so the XP chat line (name only) finds it.
 
-local function learnName(npcId, name)
-  local names = LZ.db and LZ.db.npcNames
-  if names and npcId and npcId > 0 and type(name) == "string" and name ~= "" and name ~= UNKNOWNOBJECT then
-    names[npcId] = name
-  end
-end
-
-local function knownName(npcId)
-  local names = LZ.db and LZ.db.npcNames
-  return names and npcId and names[npcId]
-end
+local function learnName(npcId, name) LZ.learnNpcName(npcId, name) end
+local function knownName(npcId) return LZ.npcName(npcId) end
 
 local UNIT_TOKENS = { "target", "mouseover", "focus", "pettarget", "targettarget" }
 
@@ -199,10 +230,7 @@ local function npcIdOfName(session, name)
   for npcId, known in pairs(session.names) do
     if known == name then return npcId end
   end
-  for npcId, known in pairs((LZ.db and LZ.db.npcNames) or {}) do
-    if known == name then return npcId end
-  end
-  return 0
+  return LZ.npcIdOfName(name) or 0
 end
 
 -- Kills -------------------------------------------------------------------------
@@ -404,16 +432,18 @@ local function onLootReady()
   -- LOOT_READY and LOOT_OPENED both arrive; read the slots once they are filled
   if loot and next(loot.slots) then return end
 
-  local kind
+  local kind, target
+  local now = GetTime()
   if IsFishingLoot and IsFishingLoot() then
     kind = "fish"
-  elseif lastGather and GetTime() - lastGather.at <= GATHER_WINDOW then
-    kind = lastGather.kind
+  elseif lastGather and now - lastGather.at <= GATHER_WINDOW then
+    kind, target = lastGather.kind, lastGather.target
   end
   lastGather = nil
+  local hover = lastHover and now - lastHover.at <= HOVER_WINDOW and lastHover.name or nil
 
   finishWaiting() -- a new window: the previous one cannot wait for its money any longer
-  loot = loot or { kind = kind, money = GetMoney() }
+  loot = loot or { kind = kind, money = GetMoney(), target = target, hover = hover, itemIds = {} }
   loot.slots = {}
   for slot = 1, GetNumLootItems() do
     local guid = GetLootSourceInfo and plain((GetLootSourceInfo(slot)))
@@ -428,6 +458,8 @@ local function onLootReady()
     }
     loot.firstGuid = loot.firstGuid or guid
     if isCreature(guid) then mobInfo(guid) end -- corpse is usually target or mouseover now
+    -- an opened bag item: find out which one while it is still in the bags
+    if isItem(guid) and not loot.itemIds[guid] then loot.itemIds[guid] = openedItemId(guid) end
   end
 end
 
@@ -472,6 +504,8 @@ local function finishWindow(window)
   for _, key in ipairs(order) do
     local guid = key ~= "none" and key or nil
     local unitType, sourceId = parseGUID(guid)
+    if unitType == "Item" then sourceId = window.itemIds[guid] end
+    if unitType == "GameObject" then LZ.learnObjectName(sourceId, window.target or window.hover) end
     local kind = kindOf(guid, window.kind)
     local parts = {}
     for itemId, count in pairs(bySource[key]) do
@@ -546,12 +580,56 @@ end
 
 -- Gathering ---------------------------------------------------------------------
 
+local function gatherKind(spellId)
+  spellId = plain(spellId)
+  if not spellId then return nil end
+  return GATHER_SPELLS[spellId] or gatherKindByName[spellName(spellId) or ""]
+end
+
+-- The cast is sent with the name of its target: for mining, herbs and opening the object's name.
+local function onSpellSent(unit, target, _, spellId)
+  if unit ~= "player" then return end
+  local kind = gatherKind(spellId)
+  target = plain(target)
+  castTarget = kind and type(target) == "string" and target ~= "" and { kind = kind, name = target } or nil
+end
+
 local function onSpellcast(unit, _, spellId)
   if unit ~= "player" then return end
-  spellId = plain(spellId)
-  if not spellId then return end
-  local kind = GATHER_SPELLS[spellId] or gatherKindByName[spellName(spellId) or ""]
-  if kind then lastGather = { kind = kind, at = GetTime() } end
+  local kind = gatherKind(spellId)
+  if not kind then return end
+  local target = castTarget and castTarget.kind == kind and castTarget.name or nil
+  lastGather = { kind = kind, at = GetTime(), target = target }
+  castTarget = nil
+end
+
+-- World tooltip (an object under the cursor, no unit, no item): its first line is the object's name.
+local function onTooltipShow(tooltip)
+  if not LZ.session or tooltip:GetOwner() ~= UIParent then return end
+  if tooltip.GetUnit and tooltip:GetUnit() then return end
+  if tooltip.GetItem and tooltip:GetItem() then return end
+  local line = _G.GameTooltipTextLeft1
+  local text = line and plain(line:GetText())
+  if type(text) == "string" and text ~= "" then lastHover = { name = text, at = GetTime() } end
+end
+
+local function onUseContainerItem(bag, slot)
+  if not LZ.session then return end
+  local getItemId = (C_Container and C_Container.GetContainerItemID) or GetContainerItemID
+  local itemId = getItemId and plain(getItemId(bag, slot))
+  if type(itemId) == "number" then lastUsedItem = { itemId = itemId, at = GetTime() } end
+end
+
+-- installed once; they only record while a session runs
+if GameTooltip and GameTooltip.HookScript then
+  GameTooltip:HookScript("OnShow", LZ.protect("tooltip", onTooltipShow))
+end
+if hooksecurefunc then
+  if C_Container and C_Container.UseContainerItem then
+    hooksecurefunc(C_Container, "UseContainerItem", LZ.protect("bag item", onUseContainerItem))
+  elseif UseContainerItem then
+    hooksecurefunc("UseContainerItem", LZ.protect("bag item", onUseContainerItem))
+  end
 end
 
 -- Experience -------------------------------------------------------------------
@@ -657,6 +735,7 @@ local EVENTS = {
   LOOT_SLOT_CLEARED = onSlotCleared,
   LOOT_CLOSED = onLootClosed,
   PLAYER_MONEY = onMoney,
+  UNIT_SPELLCAST_SENT = onSpellSent,
   UNIT_SPELLCAST_SUCCEEDED = onSpellcast,
   UNIT_PET = function() petGUID = plain(UnitGUID("pet")) end,
   PLAYER_XP_UPDATE = onXPUpdate,
@@ -669,6 +748,7 @@ local EVENTS = {
 
 local function reset()
   engaged, killed, recentKills, looted, lastGather, loot, waiting = {}, {}, {}, {}, nil, nil, nil
+  castTarget, lastHover, lastUsedItem = nil, nil, nil
   lastKill, pendingQuests, chatXP, chatXPWorks, seen = nil, {}, {}, false, {}
 end
 

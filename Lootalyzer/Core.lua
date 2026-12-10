@@ -3,9 +3,10 @@
 -- Everything is stored in LootalyzerDB (account-wide SavedVariables):
 --   sessions[n]  one farming session (see newSession); the running one has no `stopped`
 --   errors[n]    Lua errors caught in event handlers and timers (last 20; see LZ.call)
---   npcNames     npcId -> name of every creature seen (in the client's language), learned across
---                sessions; names kills that were reported by GUID only
---   settings     options of the settings window: priceSource = vendor (default), auction, best
+--   npcNames     names of every creature seen, by language: npcNames[locale][npcId]; names kills that
+--                were reported by GUID only (see "Names" below)
+--   objectNames  names of gathering nodes, chests and other objects, by language: objectNames[locale][id]
+--   settings     options of the settings window: priceSource = best (default), auction, vendor
 --
 -- Events are stored as compact strings in session.log (one line each, read by the evaluation):
 --   K|t|npcId|level|mapId|by|sources                   kill (level 0 = unknown, -1 = "??"); by = best report:
@@ -17,7 +18,9 @@
 --   Q|t|questId|xp|copper                              quest turned in (QUEST_TURNED_IN)
 --   L|t|kind|sourceId|level|mapId|copper|itemId:count,...|again|own  one loot window (per source;
 --                                                      own = 1: our/our group's kill, 0: someone else's;
---                                                      level only for creatures)
+--                                                      level only for creatures; sourceId = npcId, object
+--                                                      id or, for kind item, the opened item's id; 0 =
+--                                                      unknown, e.g. items opened in older sessions)
 -- t       = seconds of active session time (logged-out time does not count)
 -- kind    = mob, skin, mine, herb, fish, pickpocket, open, object, item, other
 -- again   = 1 if this corpse/object was already looted before in this session
@@ -114,6 +117,37 @@ end)
 
 -- Database ----------------------------------------------------------------------
 
+-- true for a table of names by language: { [locale] = { [id] = name } }
+local function byLocale(store)
+  if type(store) ~= "table" then return false end
+  for locale, names in pairs(store) do
+    if type(locale) ~= "string" or type(names) ~= "table" then return false end
+  end
+  return true
+end
+
+-- Remembers a name in the client's language.
+local function learnName(store, id, name)
+  if type(id) ~= "number" or id <= 0 or type(name) ~= "string" or name == "" or name == UNKNOWNOBJECT then return end
+  local locale = GetLocale()
+  store[locale] = store[locale] or {}
+  store[locale][id] = name
+end
+
+-- A name in the client's language if known, else in another language that has it (alphabetical, so
+-- the choice is stable); nil if never seen.
+local function knownName(store, id)
+  if type(store) ~= "table" or not id then return nil end
+  local own = store[GetLocale()]
+  if own and own[id] then return own[id] end
+  local locales = {}
+  for locale, names in pairs(store) do
+    if names[id] then locales[#locales + 1] = locale end
+  end
+  table.sort(locales)
+  return locales[1] and store[locales[1]][id]
+end
+
 local function initDatabase()
   local db = LootalyzerDB
   if type(db) ~= "table" then db = { version = LZ.DB_VERSION } end
@@ -122,27 +156,35 @@ local function initDatabase()
   db.sessions = db.sessions or {}
   db.lootTrace = nil -- diagnosis data of an earlier test version
   if type(db.settings) ~= "table" then db.settings = {} end
-
-  -- names are in the client's language: start over when it changes
-  local locale = GetLocale()
-  if type(db.npcNames) ~= "table" or (db.locale and db.locale ~= locale) then db.npcNames = {} end
-  if not next(db.npcNames) and db.locale == locale then
-    -- first start with this table: take the names of recorded sessions
-    for _, session in ipairs(db.sessions) do
-      for npcId, name in pairs(session.names or {}) do
-        if type(npcId) == "number" and npcId > 0 and type(name) == "string" and name ~= "" then
-          db.npcNames[npcId] = name
-        end
-      end
-    end
-  end
+  if not byLocale(db.npcNames) then db.npcNames = {} end -- also drops the old table without languages
+  if not byLocale(db.objectNames) then db.objectNames = {} end
 
   local version, build = GetBuildInfo()
   db.build = version .. "." .. build
-  db.locale = locale
+  db.locale = GetLocale()
 
   LootalyzerDB = db
   LZ.db = db
+end
+
+-- Names -------------------------------------------------------------------------
+--
+-- Creature and object names come from the client, in its language, and are kept per language
+-- (store[locale][id]): switching the client's language adds names instead of replacing them. A name
+-- not known in the client's language is taken from another language that has it.
+
+function LZ.learnNpcName(npcId, name) learnName(LZ.db.npcNames, npcId, name) end
+function LZ.npcName(npcId) return knownName(LZ.db and LZ.db.npcNames, npcId) end
+function LZ.learnObjectName(objectId, name) learnName(LZ.db.objectNames, objectId, name) end
+function LZ.objectName(objectId) return knownName(LZ.db and LZ.db.objectNames, objectId) end
+
+-- npcId of a creature name in the client's language (names from chat lines are in that language); nil
+-- if not known
+function LZ.npcIdOfName(name)
+  local names = LZ.db and LZ.db.npcNames[GetLocale()]
+  for npcId, known in pairs(names or {}) do
+    if known == name then return npcId end
+  end
 end
 
 -- Session time ------------------------------------------------------------------
@@ -393,6 +435,9 @@ local function showApis()
     "issecretvalue", "COMBATLOG_XPGAIN_FIRSTPERSON", "UnitIsTapDenied", "UnitIsDead", "C_Timer.NewTicker", "GetLootSourceInfo", "GetLootSlotLink", "GetLootSlotInfo", "IsFishingLoot",
     "GetSpellInfo", "C_Spell.GetSpellName", "C_Map.GetBestMapForUnit", "GetCoinTextureString", "C_Timer.After", "UnitTokenFromGUID",
     "GetItemInfo", "C_Item.GetItemInfo", "GetItemInfoInstant", "BackdropTemplateMixin", "UISpecialFrames", "Minimap",
+    "C_Item.GetItemGUID", "C_Item.GetItemID", "C_Item.DoesItemExist", "ItemLocation.CreateFromBagAndSlot",
+    "C_Container.GetContainerNumSlots", "C_Container.GetContainerItemID", "C_Container.UseContainerItem",
+    "UseContainerItem", "hooksecurefunc", "GameTooltipTextLeft1",
   }
   for _, path in ipairs(checks) do
     local value = _G
@@ -401,7 +446,7 @@ local function showApis()
   end
   local probe = CreateFrame("Frame")
   for _, event in ipairs({ "LOOT_READY", "LOOT_OPENED", "LOOT_SLOT_CLEARED", "LOOT_CLOSED", "QUEST_TURNED_IN", "NAME_PLATE_UNIT_ADDED",
-    "PARTY_KILL", "UNIT_DIED", "CHAT_MSG_COMBAT_XP_GAIN" }) do
+    "PARTY_KILL", "UNIT_DIED", "CHAT_MSG_COMBAT_XP_GAIN", "UNIT_SPELLCAST_SENT" }) do
     local ok = pcall(probe.RegisterEvent, probe, event)
     print("event " .. event, ok and "|cff5cc47ayes|r" or "|cfff07a70no|r")
   end

@@ -53,12 +53,22 @@ local function mobName(row)
   return ("%s (%s)"):format(row.name or ("NPC " .. row.npcId), LZ.formatLevel(row.level))
 end
 
--- objects have no name in the log yet: shown by id
-local function sourceName(row)
-  if row.sourceId == 0 then return kindName(row.kind) end
-  local what = (row.kind == "item") and "Item" or "Object"
-  return ("%s: %s %d"):format(kindName(row.kind), what, row.sourceId)
+local function zoneName(session, mapId)
+  local name = mapId and session.zones and session.zones[mapId]
+  if type(name) == "string" then return name end
+  return (mapId and mapId > 0) and ("Map " .. mapId) or "unknown zone"
 end
+
+-- "Mining: Iron Deposit", "Fishing: Riverglades", "Item: Small Barnacled Clam"; objects whose name was
+-- never learned by id ("Mining: Object 1735")
+local function sourceName(row, session)
+  local kind = kindName(row.kind)
+  if row.kind == "fish" then return kind .. ": " .. zoneName(session, row.mapId) end
+  if row.sourceId == 0 then return kind end
+  if row.kind == "item" then return kind .. ": " .. itemText(row.sourceId) end
+  return kind .. ": " .. (LZ.objectName(row.sourceId) or ("Object " .. row.sourceId))
+end
+
 
 local function count(n) return n > 0 and LZ.formatNumber(n) or "|cff7f7f7f-|r" end
 
@@ -313,6 +323,29 @@ local function textTooltip(...)
   end
 end
 
+-- tooltip of a gathering or other source
+local function sourceTooltip(row, session, hasDrops)
+  local click = hasDrops and "Click to show the items" or nil
+  if row.kind == "fish" then
+    return textTooltip(sourceName(row, session), "Looted: catches", click)
+  end
+  if row.kind == "item" then
+    if row.sourceId == 0 then
+      return textTooltip(sourceName(row, session), "Which item was opened is not known", "Looted: opened", click)
+    end
+    return function(widget)
+      GameTooltip:SetOwner(widget, "ANCHOR_RIGHT")
+      GameTooltip:SetHyperlink("item:" .. row.sourceId)
+      GameTooltip:AddLine(" ")
+      GameTooltip:AddLine("Looted: opened", 1, 1, 1)
+      if click then GameTooltip:AddLine(click, 1, 1, 1) end
+      GameTooltip:Show()
+    end
+  end
+  local id = row.sourceId > 0 and ("Object ID " .. row.sourceId) or nil
+  return textTooltip(sourceName(row, session), id, "Nodes: different sources; Looted: all loot windows", click)
+end
+
 local renderDetail
 
 local function toggle(key)
@@ -409,14 +442,15 @@ renderDetail = function()
       local open = expanded[row.key]
       local hasDrops = #row.drops > 0
       local marker = hasDrops and (open and "|cffffd100-|r " or "|cffffd100+|r ") or "   "
+      -- fishing and opened items have no nodes: every loot window is one catch or one item
+      local nodes = (row.kind == "fish" or row.kind == "item") and 0 or row.nodes
       canvas:add(NODE_COLUMNS, {
-        marker .. sourceName(row), count(row.nodes), count(row.gathers), count(row.items), money(row.copper),
+        marker .. sourceName(row, session), count(nodes), count(row.gathers), count(row.items), money(row.copper),
         money(row.itemValue),
       }, {
         stripe = n % 2 == 0,
         onClick = hasDrops and function() toggle(row.key) end or nil,
-        onEnter = textTooltip(sourceName(row), "Nodes: different sources; Looted: all loot windows",
-          hasDrops and "Click to show the items" or nil),
+        onEnter = sourceTooltip(row, session, hasDrops),
       })
       if open then addDrops(canvas, row.drops) end
     end

@@ -154,7 +154,7 @@ end
 
 local function npcName(session, npcId)
   local name = session.names and session.names[npcId]
-  if not name and LZ.db and LZ.db.npcNames then name = LZ.db.npcNames[npcId] end
+  if not name and LZ.npcName then name = LZ.npcName(npcId) end
   return name
 end
 
@@ -276,14 +276,18 @@ local function summarizeMobs(session, kills, loots, xp, valueOf)
 end
 
 -- Gathering and other sources (objects, items, fishing), by kind + source id
+-- Sources other than creatures, by kind and id. Fishing is grouped by zone instead: its source is
+-- always the bobber. For opened bag items the id is the item's (0 = not known).
 local function summarizeNodes(loots, valueOf)
   local nodes = {}
   for _, loot in ipairs(loots) do
     if not CREATURE_KINDS[loot.kind] then
-      local key = loot.kind .. ":" .. loot.sourceId
+      local fishing = loot.kind == "fish"
+      local key = fishing and ("fish:map:" .. loot.mapId) or (loot.kind .. ":" .. loot.sourceId)
       local row = nodes[key]
       if not row then
-        row = { key = key, kind = loot.kind, sourceId = loot.sourceId, nodes = 0, gathers = 0, items = 0,
+        row = { key = key, kind = loot.kind, sourceId = not fishing and loot.sourceId or 0,
+          mapId = fishing and loot.mapId or nil, nodes = 0, gathers = 0, items = 0,
           copper = 0, itemValue = 0, dropMap = {} }
         nodes[key] = row
       end
