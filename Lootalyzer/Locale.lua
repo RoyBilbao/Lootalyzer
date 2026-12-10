@@ -30,6 +30,12 @@ STRINGS.enUS = {
   DELETE_RUNNING = "Stop the session before deleting it",
   DELETE_CONFIRM = "Delete session %s?\nThis cannot be undone.",
 
+  -- small window
+  SMALL_VIEW = "Small view",
+  LARGE_VIEW = "Large window",
+  MINI_STATS = "%s kills   %s XP/h",
+  CLOSE = "Close",
+
   -- list
   SESSIONS = "Sessions",
   NO_SESSIONS = "No sessions recorded yet. /lz start begins one.",
@@ -194,6 +200,11 @@ STRINGS.deDE = {
   DELETE_TOOLTIP = "Diese Session löschen (mit Rückfrage)",
   DELETE_RUNNING = "Die Session vor dem Löschen beenden",
   DELETE_CONFIRM = "Session %s löschen?\nDas lässt sich nicht rückgängig machen.",
+
+  SMALL_VIEW = "Kleine Ansicht",
+  LARGE_VIEW = "Großes Fenster",
+  MINI_STATS = "%s Kills   %s EP/h",
+  CLOSE = "Schließen",
 
   SESSIONS = "Sessions",
   NO_SESSIONS = "Noch keine Sessions aufgezeichnet. /lz start beginnt eine.",
@@ -379,4 +390,5 @@ function LZ.setLanguage(language)
   for widget, label in pairs(labels) do LZ.setText(widget, label.key, unpack(label, 1, label.n)) end
   if LZ.refreshWindow then LZ.refreshWindow() end
   if LZ.refreshSettings then LZ.refreshSettings() end
+  if LZ.refreshMini then LZ.refreshMini() end
 end

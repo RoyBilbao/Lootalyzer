@@ -98,6 +98,11 @@ local function summaryOf(session)
   return live.summary
 end
 
+-- Summary of the running session (nil if none), shared with the small window.
+function LZ.liveSummary()
+  return LZ.session and summaryOf(LZ.session)
+end
+
 -- true if the running session's log changed since its summary was made
 local function liveChanged()
   return LZ.session ~= nil and (live.session ~= LZ.session or live.version ~= LZ.logVersion)
@@ -705,6 +710,25 @@ local function createWindow()
   close:SetPoint("TOPRIGHT", -6, -6)
 
   frame.settingsButton = LZ.cogButton(frame, title)
+
+  -- small view: closes this window and shows the small one
+  local shrink = CreateFrame("Button", nil, frame)
+  shrink:SetSize(26, 26)
+  shrink:SetPoint("RIGHT", close, "LEFT", 2, 0)
+  shrink:SetNormalTexture("Interface\\Buttons\\UI-Panel-SmallerButton-Up")
+  shrink:SetPushedTexture("Interface\\Buttons\\UI-Panel-SmallerButton-Down")
+  shrink:SetHighlightTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Highlight", "ADD")
+  shrink:SetScript("OnClick", function()
+    frame:Hide()
+    LZ.openMini()
+  end)
+  shrink:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine(L.SMALL_VIEW, 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  shrink:SetScript("OnLeave", hideTooltip)
+  frame.shrinkButton = shrink
   createBar(frame)
 
   local content = CreateFrame("Frame", nil, frame)
@@ -830,6 +854,14 @@ end
 -- A session was started, stopped or deleted (also by /lz): draw the open window again.
 function LZ.sessionsChanged()
   if frame and frame:IsShown() then LZ.refreshWindow() end
+  if LZ.refreshMini then LZ.refreshMini() end
+end
+
+-- Opens the large window on the running session (or the list if none runs).
+function LZ.openRunning()
+  LZ.openWindow()
+  local index = runningIndex()
+  if index then showDetail(index) else LZ.showList() end
 end
 
 function LZ.toggleWindow()

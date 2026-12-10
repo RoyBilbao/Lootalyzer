@@ -6,6 +6,7 @@
 --   npcNames     names of every creature seen, by language: npcNames[locale][npcId]; names kills that
 --                were reported by GUID only (see "Names" below)
 --   objectNames  names of gathering nodes, chests and other objects, by language: objectNames[locale][id]
+--   mini         the small window: shown, point, relativePoint, x, y
 --   settings     options of the settings window: priceSource = best (default), auction, vendor;
 --                language = enUS, deDE (nil = the game client's; see Locale.lua)
 --
@@ -160,6 +161,7 @@ local function initDatabase()
   db.sessions = db.sessions or {}
   db.lootTrace = nil -- diagnosis data of an earlier test version
   if type(db.settings) ~= "table" then db.settings = {} end
+  if type(db.mini) ~= "table" then db.mini = {} end
   if not byLocale(db.npcNames) then db.npcNames = {} end -- also drops the old table without languages
   if not byLocale(db.objectNames) then db.objectNames = {} end
 

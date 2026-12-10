@@ -11,4 +11,5 @@ Core.lua
 Tracker.lua
 Summary.lua
 UI.lua
+Mini.lua
 Settings.lua
