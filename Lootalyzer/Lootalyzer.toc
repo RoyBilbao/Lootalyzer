@@ -1,6 +1,8 @@
 ## Interface: 16001
 ## Title: Lootalyzer
 ## Notes: Records farming sessions (kills, loot, gold, gathering, XP) and evaluates them
+## Notes-deDE: Zeichnet Farm-Sessions auf (Kills, Loot, Gold, Sammeln, EP) und wertet sie aus
+## Author: RoyBilbao
 ## Version: 0.1.0
 ## IconTexture: Interface\Icons\INV_Misc_Bag_10
 ## SavedVariables: LootalyzerDB

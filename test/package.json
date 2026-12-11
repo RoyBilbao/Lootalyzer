@@ -1,0 +1,12 @@
+{
+  "name": "lootalyzer-test",
+  "private": true,
+  "description": "Tests for the Lootalyzer addon in a Lua VM (fengari); not part of the addon",
+  "scripts": {
+    "test": "node run.js"
+  },
+  "devDependencies": {
+    "fengari": "^0.1.4",
+    "luaparse": "^0.3.1"
+  }
+}
