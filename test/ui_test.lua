@@ -84,6 +84,18 @@ W.test("detail page: title, tiles, sections", function()
   check("kill reports", W.shows("Kills by best report: self 2, died 1"))
 end)
 
+W.test("detail page: opened containers from the loot", function()
+  W.items[5524] = { name = "Thick-shelled Clam", quality = 1, sellPrice = 100, icon = 134432 }
+  local session = F.smallSession(1796700000)
+  session.log = { "L|5|fish|35591|0|2548|0|5524:2|0|0", "L|9|item|5524|0|2548|0|4306:1|0|0" }
+  W.start({ locale = "enUS", sessions = { session } })
+  W.slash("show")
+  row("1"):Click()
+  check("count with opened", cells(row("Thick-shelled Clam"))[2] == "2 (1 opened)",
+    table.concat(cells(row("Thick-shelled Clam")), " | "))
+  check("note", W.shows("1 looted containers were opened"))
+end)
+
 W.test("clicking a mob shows its drops", function()
   open()
   row("2"):Click()

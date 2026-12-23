@@ -474,7 +474,10 @@ renderDetail = function()
     local from = {}
     for i, kind in ipairs(row.kinds) do from[i] = kindName(kind) end
     canvas:add(ITEM_COLUMNS, {
-      itemText(row.itemId), LZ.formatNumber(row.count), money(row.unitValue), money(row.value), table.concat(from, ", "),
+      itemText(row.itemId),
+      row.opened > 0 and L.COUNT_OPENED:format(LZ.formatNumber(row.count), LZ.formatNumber(row.opened))
+        or LZ.formatNumber(row.count),
+      money(row.unitValue), money(row.value), table.concat(from, ", "),
     }, { stripe = n % 2 == 0, onEnter = itemTooltip(row.itemId) })
   end
 
@@ -483,6 +486,9 @@ renderDetail = function()
   if t.pendingItems > 0 then canvas:note(L.NOTE_PENDING:format(t.pendingItems)) end
   if t.unpricedItems > 0 then
     canvas:note(L.NOTE_UNPRICED:format(t.unpricedItems))
+  end
+  if t.openedItems > 0 then
+    canvas:note(L.NOTE_OPENED:format(t.openedItems, LZ.formatMoney(t.openedValue)))
   end
   if t.quests > 0 then canvas:note(L.NOTE_QUESTS:format(t.quests)) end
   local reports = {}

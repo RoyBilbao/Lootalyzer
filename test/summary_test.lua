@@ -86,6 +86,34 @@ W.test("an item that arrives later gets its value", function()
   check("total", s.totals.total == 4122, s.totals.total)
 end)
 
+W.test("opened containers from this session's loot do not count twice", function()
+  W.items[5524] = { name = "Thick-shelled Clam", quality = 1, sellPrice = 100, icon = 134432 }
+  W.items[5504] = { name = "Tangy Clam Meat", quality = 1, sellPrice = 4, icon = 133972 }
+  local session = F.smallSession(1796700000) -- silk 150
+  session.log = {
+    "L|1|item|5524|0|2548|0|5504:1|0|0", -- clam from the bags before the session: kept
+    "L|5|fish|35591|0|2548|0|5524:2|0|0",
+    "L|7|mob|259267|36|2548|0|5524:1,4306:1|0|1",
+    "L|9|item|5524|0|2548|10|5504:2|0|0", -- opens the oldest looted clam (fishing)
+    "L|11|item|5524|0|2548|0|5504:1|0|0",
+    "L|13|item|5524|0|2548|0|5504:1|0|0",
+    "L|15|item|5524|0|2548|0|5504:1|0|0", -- no looted clam left: one from the bags
+  }
+  local LZ = W.start({ locale = "enUS", sessions = { session } })
+  local s = LZ.summarize(LZ.db.sessions[1])
+  local clam, meat = find(s.items, 5524), find(s.items, 5504)
+  check("clams looted 3, opened 3", clam.count == 3 and clam.opened == 3 and clam.value == 0, clam.value)
+  check("meat counts", meat.count == 6 and meat.value == 24, meat.value)
+  check("totals", s.totals.itemValue == 174 and s.totals.openedItems == 3 and s.totals.openedValue == 300
+    and s.totals.total == 184, s.totals.itemValue)
+  local mob = find(s.mobs, "259267:36")
+  check("mob row without the clam value, drop kept", mob.itemValue == 150 and mob.drops[1].count == 1, mob.itemValue)
+  local fish = find(s.nodes, "fish:map:2548")
+  check("fishing row without the clam value", fish.itemValue == 0 and fish.items == 2, fish.itemValue)
+  local opener = find(s.nodes, "item:5524")
+  check("opened row: contents", opener.itemValue == 24 and opener.gathers == 5, opener.itemValue)
+end)
+
 W.test("running session: time so far", function()
   local LZ = W.start({ locale = "enUS", sessions = {} })
   W.slash("start")

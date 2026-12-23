@@ -6,6 +6,12 @@
 -- loaded) or the higher of both. Items the client has not loaded yet count as 0 and are reported as
 -- pending (GET_ITEM_INFO_RECEIVED brings them later); items without any price count as 0 and are
 -- reported as unpriced.
+--
+-- An opened bag item (clam, lockbox: loot kind "item") no longer counts with its own value if this
+-- session looted the same item before: its contents replace it. Each opening takes off the value of
+-- one looted copy (oldest first), at most as many as were looted; which copy was really opened is not
+-- known. The value is taken off the item list, the totals and the source that looted the container
+-- (mob or gathering row); drop counts and rates stay as they were looted.
 
 local _, LZ = ...
 local L = LZ.L
@@ -259,6 +265,7 @@ local function summarizeMobs(session, kills, loots, xp, valueOf)
       row.copper = row.copper + loot.copper
       addDrops(row.dropMap, loot, valueOf)
       for _, item in ipairs(loot.items) do row.itemValue = row.itemValue + valueOf(item.itemId, item.count) end
+      row.itemValue = row.itemValue - (loot.openedValue or 0)
     end
   end
 
@@ -299,6 +306,7 @@ local function summarizeNodes(loots, valueOf)
         row.items = row.items + item.count
         row.itemValue = row.itemValue + valueOf(item.itemId, item.count)
       end
+      row.itemValue = row.itemValue - (loot.openedValue or 0)
       addDrops(row.dropMap, loot, valueOf)
     end
   end
@@ -311,6 +319,27 @@ local function summarizeNodes(loots, valueOf)
     row.dropMap = nil
   end
   return rows
+end
+
+-- Marks the looted containers that were opened later in the session: opened[itemId] = copies used up,
+-- loot.openedValue = value taken off the loot window that brought them.
+local function markOpened(loots, valueOf)
+  local looted, opened = {}, {} -- itemId -> list of { loot, count } not yet opened
+  for _, loot in ipairs(loots) do
+    local itemId = loot.kind == "item" and loot.sourceId or 0
+    local entry = itemId ~= 0 and looted[itemId] and looted[itemId][1]
+    if entry then
+      entry.count = entry.count - 1
+      if entry.count == 0 then table.remove(looted[itemId], 1) end
+      entry.loot.openedValue = (entry.loot.openedValue or 0) + valueOf(itemId, 1)
+      opened[itemId] = (opened[itemId] or 0) + 1
+    end
+    for _, item in ipairs(loot.items) do
+      looted[item.itemId] = looted[item.itemId] or {}
+      table.insert(looted[item.itemId], { loot = loot, count = item.count })
+    end
+  end
+  return opened
 end
 
 local function zoneNames(session)
@@ -340,6 +369,7 @@ function LZ.summarize(session)
     return (itemRow(itemId).unitValue or 0) * count
   end
 
+  local opened = markOpened(loots, valueOf)
   local kinds, copper, lootWindows, itemCount = {}, 0, 0, 0
   for _, loot in ipairs(loots) do
     copper = copper + loot.copper
@@ -359,11 +389,15 @@ function LZ.summarize(session)
       kind.itemValue = kind.itemValue + valueOf(item.itemId, item.count)
       itemCount = itemCount + item.count
     end
+    kind.itemValue = kind.itemValue - (loot.openedValue or 0)
   end
 
-  local itemValue = 0
+  local itemValue, openedCount, openedValue = 0, 0, 0
   for _, row in pairs(items) do
-    row.value = (row.unitValue or 0) * row.count
+    row.opened = opened[row.itemId] or 0
+    row.value = (row.unitValue or 0) * (row.count - row.opened)
+    openedCount = openedCount + row.opened
+    openedValue = openedValue + (row.unitValue or 0) * row.opened
     itemValue = itemValue + row.value
     if row.source == "pending" then
       pending = pending + row.count
@@ -395,6 +429,7 @@ function LZ.summarize(session)
     totals = {
       kills = #kills, ownKills = ownKills, lootWindows = lootWindows, items = itemCount, copper = copper,
       questCopper = questCopper, itemValue = itemValue, pendingItems = pending, unpricedItems = unpriced,
+      openedItems = openedCount, openedValue = openedValue,
       total = copper + questCopper + itemValue, xp = xpTotal, xpMob = xpBy.mob, xpQuest = xpBy.quest,
       xpOther = xpBy.other, quests = #quests,
     },
