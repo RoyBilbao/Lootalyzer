@@ -246,6 +246,27 @@ function W.rowsWith(fragment)
   return out
 end
 
+-- Creatures the client has cached: W.creatures[npcId] = name, shown by the tooltip of a creature link
+-- (secret inside an instance, as in the client).
+W.creatures = {}
+C_TooltipInfo = {
+  GetHyperlink = function(link)
+    local npcId = tonumber(link:match("^unit:Creature%-0%-0%-0%-0%-(%d+)%-"))
+    local name = npcId and W.creatures[npcId]
+    if name and W.instance then name = W.secret(name) end
+    return { lines = { { leftText = name } } }
+  end,
+}
+
+-- Secret values (dungeons): W.secret(value) hands a value over that addons cannot read.
+local secrets = setmetatable({}, { __mode = "k" })
+function W.secret(value)
+  local box = { value = value }
+  secrets[box] = true
+  return box
+end
+function issecretvalue(value) return type(value) == "table" and secrets[value] == true end
+
 -- Units --------------------------------------------------------------------------
 
 local function unit(token)
@@ -260,6 +281,7 @@ function UnitGUID(token) local u = unit(token) return u and u.guid end
 function UnitName(token) local u = unit(token) return u and u.name end
 function UnitLevel(token) local u = unit(token) return u and u.level or 0 end
 function UnitExists(token) return unit(token) ~= nil end
+function UnitIsPlayer(token) return token == "player" end
 function UnitIsDead(token) local u = unit(token) return u and u.dead or false end
 function UnitAffectingCombat(token) local u = unit(token) return u and u.combat or false end
 function UnitIsTapDenied(token) local u = unit(token) return u and u.tapDenied or false end
@@ -316,8 +338,18 @@ end
 
 -- Map, spells, loot --------------------------------------------------------------
 
+-- W.map = map id of the player (nil in a dungeon); W.instance = { name, type, id } (nil: open world)
+W.map = 2548
+function GetInstanceInfo()
+  local i = W.instance
+  if not i then return "Kalimdor", "none", 0, "", 0, 0, false, 1 end
+  return i.name, i.type or "party", 1, "Normal", 5, 0, false, i.id
+end
+function IsInInstance() return W.instance ~= nil, W.instance and (W.instance.type or "party") or "none" end
+function GetRealZoneText() return W.instance and W.instance.name or "Riverglades" end
+
 C_Map = {
-  GetBestMapForUnit = function() return 2548 end,
+  GetBestMapForUnit = function() return W.map end,
   GetMapInfo = function(mapId) return { name = mapId == 2548 and "Riverglades" or "Map " .. mapId } end,
 }
 
@@ -461,6 +493,7 @@ function W.start(db)
   W.units, W.loot, W.printed = {}, {}, {}
   W.player.money = 0
   W.bags, W.fishing, W.popup = {}, false, nil
+  W.map, W.instance, W.creatures = 2548, nil, {}
   GameTooltip.scripts = {}
   C_Container.UseContainerItem = useContainerItem -- the addon hooks it again when loaded
   C_Item.GetItemGUID = getItemGUID

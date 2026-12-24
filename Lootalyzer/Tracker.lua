@@ -175,6 +175,9 @@ end
 -- No event names a mob's level, so name and level come from unit tokens: remembered whenever a
 -- creature is targeted, moused over or gets a nameplate, and looked up again at kill/loot time.
 -- Level 0 = unknown, -1 = "??" (far above the player).
+-- In dungeons unit GUIDs and names are secret, but the loot source's GUID is not: a loot window with
+-- a single corpse takes the level from the dead creature on target or mouseover whose GUID is secret
+-- (see rememberCorpse). Names are asked for outside the dungeon (LZ.learnMissingNpcNames).
 -- Names are also learned account-wide (LootalyzerDB.npcNames): a kill reported by GUID only still
 -- gets its name, so the XP chat line (name only) finds it.
 
@@ -192,6 +195,31 @@ local function remember(unit)
   seen[guid] = { name = name, level = level }
   local _, npcId = parseGUID(guid)
   learnName(npcId, name)
+end
+
+-- The one corpse of a loot window, by its (plain) loot source GUID: the level of a dead creature on
+-- target or mouseover whose own GUID is secret. Not used with several corpses (which unit belongs to
+-- which is unknown).
+local function rememberCorpse(window)
+  local corpse
+  for _, info in pairs(window.slots) do
+    if isCreature(info.guid) then
+      if corpse and corpse ~= info.guid then return end
+      corpse = info.guid
+    end
+  end
+  if not corpse or seen[corpse] then return end
+  for _, unit in ipairs({ "target", "mouseover" }) do
+    local guid = UnitGUID(unit)
+    if guid ~= nil and plain(guid) == nil and plain(UnitIsDead(unit)) == true
+      and not plain(UnitIsPlayer and UnitIsPlayer(unit)) then
+      local level = plain(UnitLevel(unit))
+      if type(level) == "number" and level ~= 0 then
+        seen[corpse] = { level = level }
+        return
+      end
+    end
+  end
 end
 
 local function mobInfo(guid, fallbackName)
@@ -461,6 +489,7 @@ local function onLootReady()
     -- an opened bag item: find out which one while it is still in the bags
     if isItem(guid) and not loot.itemIds[guid] then loot.itemIds[guid] = openedItemId(guid) end
   end
+  rememberCorpse(loot)
 end
 
 local function onSlotCleared(slot)

@@ -287,3 +287,90 @@ W.test("coins, then right away an empty window", function()
   local l = lootLines(LZ)
   check("one L line with the copper", #l == 1 and l[1] == "L|0|mob|259267|36|2548|201||0|1", table.concat(l, "\n"))
 end)
+
+-- Dungeons: unit GUIDs and names secret, no map for the player --------------------
+
+local INMATE, PRISONER = 1708, 1706
+local STOCKADE = { name = "The Stockade", id = 34 }
+
+local function dungeonCorpse(extra)
+  local info = { guid = W.secret("Creature-0-1-2-3-1708-SECRET"), name = W.secret("Defias Inmate"), level = 25,
+    dead = true }
+  for k, v in pairs(extra or {}) do info[k] = v end
+  W.setUnit("target", info)
+end
+
+local function inDungeon()
+  local LZ = begin()
+  W.map, W.instance = nil, STOCKADE
+  W.creatures[INMATE], W.creatures[PRISONER] = "Defias Inmate", "Defias Prisoner"
+  return LZ
+end
+
+local function leaveDungeon()
+  W.map, W.instance = 2548, nil
+  fire("PLAYER_ENTERING_WORLD", false, false)
+  advance(3)
+end
+
+W.test("dungeon: instance as zone, level from the target, name from the client once outside", function()
+  local LZ = inDungeon()
+  dungeonCorpse()
+  W.lootWindow({ { guid = W.creature(INMATE, "AAAA"), itemId = 4306, count = 1 } })
+  advance(1.5)
+  check("name secret inside", LZ.npcName(INMATE) == nil and (LZ.db.npcNames.enUS or {})[INMATE] == nil)
+  leaveDungeon()
+  local l = lootLines(LZ)
+  check("L line with level and instance", l[1] == "L|0|mob|1708|25|-34|0|4306:1|0|1", table.concat(l, "\n"))
+  check("K line", kills(LZ)[1] == "K|0|1708|25|-34|loot|loot:0.0", kills(LZ)[1])
+  check("zone", LZ.session.zones[-34] == "The Stockade", tostring(LZ.session.zones[-34]))
+  check("name learned", LZ.db.npcNames.enUS[INMATE] == "Defias Inmate")
+  local s = LZ.summarize(LZ.session)
+  check("summary zones (started outside)", s.zones[1] == "Riverglades" and s.zones[2] == "The Stockade",
+    table.concat(s.zones, ", "))
+  check("summary mob", s.mobs[1].name == "Defias Inmate" and s.mobs[1].level == 25)
+end)
+
+W.test("dungeon: two corpses in one window get no level, names once outside", function()
+  local LZ = inDungeon()
+  dungeonCorpse()
+  W.lootWindow({ { guid = W.creature(INMATE, "AAAA"), itemId = 4306, count = 1 },
+    { guid = W.creature(PRISONER, "BBBB"), itemId = 2592, count = 1 } })
+  advance(1.5)
+  check("level unknown", lootLines(LZ)[1]:find("|0|-34|", 1, true) ~= nil, lootLines(LZ)[1])
+  leaveDungeon()
+  check("names", LZ.npcName(INMATE) == "Defias Inmate" and LZ.npcName(PRISONER) == "Defias Prisoner")
+end)
+
+W.test("names of older sessions are learned outside, not inside", function()
+  local session = { started = 1, stopped = 601, activeSeconds = 600, character = "Testy", realm = "", level = 49,
+    totals = { kinds = {} }, names = {}, zones = {}, log = { "L|4|mob|1707|0|0|334||0|1", "K|4|1707|0|0|loot|loot:0.0" },
+    mobs = { ["1707:0"] = { npcId = 1707, level = 0, kills = 1, mob = 1 } } }
+  local LZ = W.start({ locale = "enUS", sessions = { session } })
+  W.creatures[1707] = "Defias Captive"
+  W.instance = STOCKADE
+  fire("ZONE_CHANGED_NEW_AREA")
+  advance(3)
+  check("not inside", (LZ.db.npcNames.enUS or {})[1707] == nil)
+  W.instance = nil
+  fire("ZONE_CHANGED_NEW_AREA")
+  advance(3)
+  check("outside", LZ.db.npcNames.enUS[1707] == "Defias Captive")
+end)
+
+W.test("dungeon: a living target is not used", function()
+  local LZ = inDungeon()
+  dungeonCorpse({ dead = false })
+  W.lootWindow({ { guid = W.creature(INMATE, "BBBB"), itemId = 4306, count = 1 } })
+  check("level unknown", lootLines(LZ)[1]:find("|1708|0|-34|", 1, true) ~= nil, lootLines(LZ)[1])
+end)
+
+W.test("open world: a dead target with a readable GUID of another mob is not used", function()
+  local LZ = begin()
+  W.setUnit("target", { guid = W.creature(PRISONER, "CCCC"), name = "Defias Prisoner", level = 26, dead = true })
+  W.lootWindow({ { guid = W.creature(INMATE, "AAAA"), itemId = 4306, count = 1 } })
+  advance(1.5)
+  check("inmate has no name or level", LZ.npcName(INMATE) == nil
+    and lootLines(LZ)[1]:find("|1708|0|2548|", 1, true) ~= nil, lootLines(LZ)[1])
+  check("zone from the map", LZ.session.zones[2548] == "Riverglades" and LZ.session.zones[-34] == nil)
+end)

@@ -137,6 +137,12 @@ local function learnName(store, id, name)
   store[locale][id] = name
 end
 
+-- nil for values the client hands over as secret (issecretvalue), else the value
+local function plain(value)
+  if issecretvalue and issecretvalue(value) then return nil end
+  return value
+end
+
 -- A name in the client's language if known, else in the language chosen in the settings, else in
 -- another language that has it (alphabetical, so the choice is stable); nil if never seen.
 local function knownName(store, id)
@@ -179,10 +185,61 @@ end
 -- (store[locale][id]): switching the client's language adds names instead of replacing them. A name
 -- not known in the client's language is taken from another language that has it.
 
+-- A creature's name as the client knows it, by npcId: the first line of the tooltip of a creature
+-- link. Inside instances that text is secret, as are the names of units; outside it is readable, so
+-- the names of creatures met in a dungeon are asked for once the player is outside again
+-- (LZ.learnMissingNpcNames). nil if the client does not have the creature cached.
+local function clientNpcName(npcId)
+  if not (C_TooltipInfo and C_TooltipInfo.GetHyperlink) then return nil end
+  local ok, data = pcall(C_TooltipInfo.GetHyperlink, ("unit:Creature-0-0-0-0-%d-0000000000"):format(npcId))
+  local line = ok and type(data) == "table" and type(data.lines) == "table" and data.lines[1]
+  local name = type(line) == "table" and plain(line.leftText)
+  if type(name) ~= "string" or name == "" or name == UNKNOWNOBJECT or name == UNKNOWN then return nil end
+  return name
+end
+
 function LZ.learnNpcName(npcId, name) learnName(LZ.db.npcNames, npcId, name) end
 function LZ.npcName(npcId) return knownName(LZ.db and LZ.db.npcNames, npcId) end
 function LZ.learnObjectName(objectId, name) learnName(LZ.db.objectNames, objectId, name) end
 function LZ.objectName(objectId) return knownName(LZ.db and LZ.db.objectNames, objectId) end
+
+-- true inside a dungeon or other instance
+local function inInstance()
+  if IsInInstance then
+    local inside = plain(IsInInstance())
+    if inside ~= nil then return inside and true or false end
+  end
+  if GetInstanceInfo then
+    local _, instanceType = GetInstanceInfo()
+    instanceType = plain(instanceType)
+    return instanceType ~= nil and instanceType ~= "none"
+  end
+  return false
+end
+
+-- Outside instances: asks the client for the names of all creatures of all sessions that have no name
+-- in the client's language yet; returns how many were learned. The window shows them right away.
+function LZ.learnMissingNpcNames()
+  if not LZ.db or inInstance() then return 0 end
+  local own = LZ.db.npcNames[GetLocale()] or {}
+  local asked, learned = {}, 0
+  for _, session in ipairs(LZ.db.sessions) do
+    for _, mob in pairs(session.mobs or {}) do
+      local npcId = type(mob) == "table" and mob.npcId
+      if type(npcId) == "number" and npcId > 0 and not own[npcId] and not asked[npcId] then
+        asked[npcId] = true
+        local name = clientNpcName(npcId)
+        if name then
+          LZ.learnNpcName(npcId, name)
+          own = LZ.db.npcNames[GetLocale()]
+          learned = learned + 1
+        end
+      end
+    end
+  end
+  if learned > 0 and LZ.namesLearned then LZ.namesLearned() end
+  return learned
+end
 
 -- npcId of a creature name in the client's language (names from chat lines are in that language); nil
 -- if not known
@@ -210,13 +267,35 @@ local function sessionSeconds(session)
 end
 LZ.sessionSeconds = sessionSeconds
 
+-- Instances (dungeons) have no map for the player: they get the negative instance id as map id and
+-- the instance's name (GetInstanceInfo, else the zone text). nil if neither is known.
+local function instanceMap()
+  local name, instanceType, instanceId
+  if GetInstanceInfo then
+    local ok, n, t, _, _, _, _, _, id = pcall(GetInstanceInfo)
+    if ok then name, instanceType, instanceId = plain(n), plain(t), plain(id) end
+  end
+  if instanceType == "none" then return nil end
+  if (type(name) ~= "string" or name == "") and GetRealZoneText then name = plain(GetRealZoneText()) end
+  if type(instanceId) ~= "number" or instanceId <= 0 or type(name) ~= "string" or name == "" then return nil end
+  return -instanceId, name
+end
+
+-- Map id of the player's position (0 = unknown); the running session notes its name in zones.
 local function currentMap()
-  local mapId = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
-  if not mapId then return 0 end
+  local mapId = C_Map and C_Map.GetBestMapForUnit and plain(C_Map.GetBestMapForUnit("player"))
+  local name
+  if type(mapId) ~= "number" then
+    mapId, name = instanceMap()
+    if not mapId then return 0 end
+  end
   local session = LZ.session
   if session and not session.zones[mapId] then
-    local info = C_Map.GetMapInfo and C_Map.GetMapInfo(mapId)
-    session.zones[mapId] = info and info.name or true
+    if not name then
+      local info = C_Map.GetMapInfo and C_Map.GetMapInfo(mapId)
+      name = info and plain(info.name)
+    end
+    session.zones[mapId] = name or true
   end
   return mapId
 end
@@ -453,7 +532,8 @@ local function showApis()
     "GetItemInfo", "C_Item.GetItemInfo", "GetItemInfoInstant", "BackdropTemplateMixin", "UISpecialFrames", "Minimap",
     "C_Item.GetItemGUID", "C_Item.GetItemID", "C_Item.DoesItemExist", "ItemLocation.CreateFromBagAndSlot",
     "C_Container.GetContainerNumSlots", "C_Container.GetContainerItemID", "C_Container.UseContainerItem",
-    "UseContainerItem", "hooksecurefunc", "GameTooltipTextLeft1",
+    "UseContainerItem", "hooksecurefunc", "GameTooltipTextLeft1", "GetInstanceInfo", "GetRealZoneText",
+    "C_TooltipInfo.GetHyperlink",
   }
   for _, path in ipairs(checks) do
     local value = _G
@@ -523,6 +603,17 @@ LZ.on("PLAYER_LOGIN", function()
     print(L.CONTINUES:format(indexOf(session)))
   end
 end)
+
+-- Names of creatures met in a dungeon: asked for once the player is outside (a short pause lets the
+-- client settle after the loading screen).
+local NAMES_DELAY = 3
+local function learnNamesSoon()
+  if C_Timer and C_Timer.After then
+    C_Timer.After(NAMES_DELAY, LZ.protect("npc names", LZ.learnMissingNpcNames))
+  end
+end
+LZ.on("PLAYER_ENTERING_WORLD", learnNamesSoon)
+LZ.on("ZONE_CHANGED_NEW_AREA", learnNamesSoon)
 
 -- Fires on /reload and logout, before SavedVariables are written.
 LZ.on("PLAYER_LOGOUT", function()

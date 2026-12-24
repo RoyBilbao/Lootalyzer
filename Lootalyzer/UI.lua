@@ -86,6 +86,12 @@ local function hideTooltip() GameTooltip:Hide() end
 
 local function runningIndex() return LZ.session and LZ.indexOf(LZ.session) end
 
+-- Names learned later (creatures met in a dungeon, asked for outside): drawn again with them.
+function LZ.namesLearned()
+  live.summary = nil
+  if frame and frame:IsShown() then LZ.refreshWindow() end
+end
+
 -- Summary of a session; the running one is evaluated again only when its log changed.
 local function summaryOf(session)
   if session ~= LZ.session then return LZ.summarize(session) end
