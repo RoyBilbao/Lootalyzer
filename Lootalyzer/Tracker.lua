@@ -24,7 +24,9 @@
 --         lockboxes) do not: their id is found by looking for the item with the loot source's GUID in
 --         the bags, or else taken from the item used from the bags right before.
 -- Names:  object names are learned in the client's language (LZ.learnObjectName): the target name of
---         the gathering cast (UNIT_SPELLCAST_SENT), or else the world tooltip shown right before.
+--         the gathering cast (UNIT_SPELLCAST_SENT), else the world tooltip when the cast starts, else
+--         the world tooltip shown right before the loot window (no cast). Names from a tooltip are
+--         unsure (the cursor may have been over another object).
 -- Values the client hands over as secret (issecretvalue) are ignored.
 
 local _, LZ = ...
@@ -460,18 +462,19 @@ local function onLootReady()
   -- LOOT_READY and LOOT_OPENED both arrive; read the slots once they are filled
   if loot and next(loot.slots) then return end
 
-  local kind, target
+  local kind, target, targetUnsure
   local now = GetTime()
   if IsFishingLoot and IsFishingLoot() then
     kind = "fish"
   elseif lastGather and now - lastGather.at <= GATHER_WINDOW then
-    kind, target = lastGather.kind, lastGather.target
+    kind, target, targetUnsure = lastGather.kind, lastGather.target, lastGather.unsure
   end
   lastGather = nil
   local hover = lastHover and now - lastHover.at <= HOVER_WINDOW and lastHover.name or nil
 
   finishWaiting() -- a new window: the previous one cannot wait for its money any longer
-  loot = loot or { kind = kind, money = GetMoney(), target = target, hover = hover, itemIds = {} }
+  loot = loot or { kind = kind, money = GetMoney(), target = target, targetUnsure = targetUnsure, hover = hover,
+    itemIds = {} }
   loot.slots = {}
   for slot = 1, GetNumLootItems() do
     local guid = GetLootSourceInfo and plain((GetLootSourceInfo(slot)))
@@ -534,7 +537,13 @@ local function finishWindow(window)
     local guid = key ~= "none" and key or nil
     local unitType, sourceId = parseGUID(guid)
     if unitType == "Item" then sourceId = window.itemIds[guid] end
-    if unitType == "GameObject" then LZ.learnObjectName(sourceId, window.target or window.hover) end
+    if unitType == "GameObject" then
+      if window.target then
+        LZ.learnObjectName(sourceId, window.target, window.targetUnsure)
+      else
+        LZ.learnObjectName(sourceId, window.hover, true)
+      end
+    end
     local kind = kindOf(guid, window.kind)
     local parts = {}
     for itemId, count in pairs(bySource[key]) do
@@ -615,31 +624,50 @@ local function gatherKind(spellId)
   return GATHER_SPELLS[spellId] or gatherKindByName[spellName(spellId) or ""]
 end
 
--- The cast is sent with the name of its target: for mining, herbs and opening the object's name.
+-- World tooltip (an object under the cursor, no unit, no item): its first line is the object's name.
+local function worldTooltipName(tooltip)
+  if not tooltip:IsShown() or tooltip:GetOwner() ~= UIParent then return nil end
+  if tooltip.GetUnit and tooltip:GetUnit() then return nil end
+  if tooltip.GetItem and tooltip:GetItem() then return nil end
+  local line = _G.GameTooltipTextLeft1
+  local text = line and plain(line:GetText())
+  if type(text) == "string" and text ~= "" then return text end
+end
+
+-- The cast is sent with the name of its target: for mining, herbs and opening the object's name. In
+-- dungeons that name is empty, but the world tooltip of the object still is readable: it is taken
+-- when the cast starts (the object is under the cursor then), so a long cast (opening a chest takes
+-- 5 s) does not matter.
 local function onSpellSent(unit, target, _, spellId)
   if unit ~= "player" then return end
   local kind = gatherKind(spellId)
+  if not kind then
+    castTarget = nil
+    return
+  end
   target = plain(target)
-  castTarget = kind and type(target) == "string" and target ~= "" and { kind = kind, name = target } or nil
+  local unsure = false
+  if type(target) ~= "string" or target == "" then
+    unsure = true
+    target = worldTooltipName(GameTooltip)
+      or (lastHover and GetTime() - lastHover.at <= HOVER_WINDOW and lastHover.name) or nil
+  end
+  castTarget = { kind = kind, name = target, unsure = unsure }
 end
 
 local function onSpellcast(unit, _, spellId)
   if unit ~= "player" then return end
   local kind = gatherKind(spellId)
   if not kind then return end
-  local target = castTarget and castTarget.kind == kind and castTarget.name or nil
-  lastGather = { kind = kind, at = GetTime(), target = target }
+  local cast = castTarget and castTarget.kind == kind and castTarget or nil
+  lastGather = { kind = kind, at = GetTime(), target = cast and cast.name, unsure = cast and cast.unsure }
   castTarget = nil
 end
 
--- World tooltip (an object under the cursor, no unit, no item): its first line is the object's name.
 local function onTooltipShow(tooltip)
-  if not LZ.session or tooltip:GetOwner() ~= UIParent then return end
-  if tooltip.GetUnit and tooltip:GetUnit() then return end
-  if tooltip.GetItem and tooltip:GetItem() then return end
-  local line = _G.GameTooltipTextLeft1
-  local text = line and plain(line:GetText())
-  if type(text) == "string" and text ~= "" then lastHover = { name = text, at = GetTime() } end
+  if not LZ.session then return end
+  local name = worldTooltipName(tooltip)
+  if name then lastHover = { name = name, at = GetTime() } end
 end
 
 local function onUseContainerItem(bag, slot)

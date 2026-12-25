@@ -6,6 +6,8 @@
 --   npcNames     names of every creature seen, by language: npcNames[locale][npcId]; names kills that
 --                were reported by GUID only (see "Names" below)
 --   objectNames  names of gathering nodes, chests and other objects, by language: objectNames[locale][id]
+--   objectNamesUnsure  objectNamesUnsure[locale][id] = true: that name came from the mouse tooltip and
+--                may belong to another object (see LZ.learnObjectName)
 --   mini         the small window: shown, point, relativePoint, x, y
 --   settings     options of the settings window: priceSource = best (default), auction, vendor;
 --                language = enUS, deDE (nil = the game client's; see Locale.lua)
@@ -148,15 +150,15 @@ end
 local function knownName(store, id)
   if type(store) ~= "table" or not id then return nil end
   local own = store[GetLocale()]
-  if own and own[id] then return own[id] end
+  if own and own[id] then return own[id], GetLocale() end
   local chosen = store[LZ.language()]
-  if chosen and chosen[id] then return chosen[id] end
+  if chosen and chosen[id] then return chosen[id], LZ.language() end
   local locales = {}
   for locale, names in pairs(store) do
     if names[id] then locales[#locales + 1] = locale end
   end
   table.sort(locales)
-  return locales[1] and store[locales[1]][id]
+  return locales[1] and store[locales[1]][id], locales[1]
 end
 
 local function initDatabase()
@@ -170,6 +172,7 @@ local function initDatabase()
   if type(db.mini) ~= "table" then db.mini = {} end
   if not byLocale(db.npcNames) then db.npcNames = {} end -- also drops the old table without languages
   if not byLocale(db.objectNames) then db.objectNames = {} end
+  if not byLocale(db.objectNamesUnsure) then db.objectNamesUnsure = {} end
 
   local version, build = GetBuildInfo()
   db.build = version .. "." .. build
@@ -200,8 +203,35 @@ end
 
 function LZ.learnNpcName(npcId, name) learnName(LZ.db.npcNames, npcId, name) end
 function LZ.npcName(npcId) return knownName(LZ.db and LZ.db.npcNames, npcId) end
-function LZ.learnObjectName(objectId, name) learnName(LZ.db.objectNames, objectId, name) end
-function LZ.objectName(objectId) return knownName(LZ.db and LZ.db.objectNames, objectId) end
+-- Object names are sure if they come with the gathering cast (its target) and unsure if they come from
+-- the mouse tooltip (in dungeons the cast has no target name): the cursor may have been over another
+-- object, e.g. when opening with the interact key. A sure name is never replaced by an unsure one; an
+-- unsure name is replaced by any newer name, so a wrong one corrects itself.
+function LZ.learnObjectName(objectId, name, unsure)
+  local db = LZ.db
+  local locale = GetLocale()
+  local names, marks = db.objectNames[locale], db.objectNamesUnsure[locale]
+  local known = names and names[objectId]
+  if unsure and known and not (marks and marks[objectId]) then return end
+  learnName(db.objectNames, objectId, name)
+  if not (db.objectNames[locale] and db.objectNames[locale][objectId] == name) then return end -- not taken
+  if unsure then
+    db.objectNamesUnsure[locale] = marks or {}
+    db.objectNamesUnsure[locale][objectId] = true
+  elseif marks then
+    marks[objectId] = nil
+    if not next(marks) then db.objectNamesUnsure[locale] = nil end
+  end
+end
+
+-- Name of an object (see knownName) and true if that name is unsure; nil if never seen.
+function LZ.objectName(objectId)
+  local db = LZ.db
+  local name, locale = knownName(db and db.objectNames, objectId)
+  if not name then return nil end
+  local marks = db.objectNamesUnsure[locale]
+  return name, (marks and marks[objectId]) == true
+end
 
 -- true inside a dungeon or other instance
 local function inInstance()

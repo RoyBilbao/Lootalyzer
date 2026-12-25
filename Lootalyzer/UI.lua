@@ -57,14 +57,18 @@ local function zoneName(session, mapId)
   return (mapId and mapId > 0) and L.MAP:format(mapId) or L.UNKNOWN_ZONE
 end
 
+local UNSURE_MARK = " |cff7f7f7f*|r" -- after an object name that may belong to another object
+
 -- "Mining: Iron Deposit", "Fishing: Riverglades", "Item: Small Barnacled Clam"; objects whose name was
--- never learned by id ("Mining: Object 1735")
+-- never learned by id ("Mining: Object 1735"); an unsure object name gets a grey asterisk
 local function sourceName(row, session)
   local kind = kindName(row.kind)
   if row.kind == "fish" then return kind .. ": " .. zoneName(session, row.mapId) end
   if row.sourceId == 0 then return kind end
   if row.kind == "item" then return kind .. ": " .. itemText(row.sourceId) end
-  return kind .. ": " .. (LZ.objectName(row.sourceId) or L.OBJECT:format(row.sourceId))
+  local name, unsure = LZ.objectName(row.sourceId)
+  if not name then return kind .. ": " .. L.OBJECT:format(row.sourceId) end
+  return kind .. ": " .. name .. (unsure and UNSURE_MARK or "")
 end
 
 
@@ -354,7 +358,8 @@ local function sourceTooltip(row, session, hasDrops)
     end
   end
   local id = row.sourceId > 0 and L.OBJECT_ID:format(row.sourceId) or nil
-  return textTooltip(sourceName(row, session), id, L.NODES_HELP, click)
+  local _, unsure = LZ.objectName(row.sourceId)
+  return textTooltip(sourceName(row, session), id, unsure and L.NAME_UNSURE or nil, L.NODES_HELP, click)
 end
 
 local renderDetail
